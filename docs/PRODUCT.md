@@ -440,6 +440,42 @@ Defaults I chose myself, which are easy to change:
 - 0.32.1: the About box says "Vibe-coded by Hakon Sporck" with a link to the project page
   (github.com/githak/3Dn00b). Before the repository went public, the workflows were made
   read-only except the job that publishes a release.
+- Weather lids, cameras, more fans, and posts on top of the lid (0.34), asked for by the
+  project owner:
+  - Weather lid: a lid that snaps over the outside of the walls. Its skirt (10 mm, 5 to 60)
+    is as thick as the walls (within 1.6 to 2.4 mm), and ridges near its lower edge click into
+    short grooves in the outside of the walls; a lip goes down the inside with 0.2 mm more
+    room than the skirt, so only the skirt decides the fit. The gap between box and lid
+    opens downwards, which rain and splashes don't climb. A cable notch cuts the skirt just
+    enough for the cable (nothing if the cable comes out below it). Holes under the skirt,
+    tabs in its way, walls too thin for the grooves, a gap too wide to click and keyholes
+    (the lid holds the box off the wall) are checked, and the size summary gives the size
+    with the lid on. The checks say that it isn't watertight.
+  - Posts on top of the lid: a third place for every set of posts. Such a lid is exported
+    the right way up, so the posts print standing; a lid with a lip, skirt or thread can
+    then not lie flat, and gets a warning with one click to a screwed-down lid (PrusaSlicer
+    asks for supports in the same cases). Posts must stand on the lid and clear of its
+    screws, texts and holes; a board may stick out past the edge. Boards without screw
+    holes may stand on the lid but not hang under it. Posts under a threaded lid are
+    allowed now: the board turns with the lid, so the room it sweeps is checked. Under a
+    sliding lid they stay an error.
+  - Cameras: Raspberry Pi Camera Module 1/2 and 3 (holes 21 × 12.5 mm), AI Camera (taken to
+    have the same holes; no official drawing was available to check), HQ and Global Shutter
+    (30 × 30 mm); Adafruit OV5640, PiCowbell Camera, MEMENTO, MLX90640 and AMG8833, from
+    Adafruit's published board files. Boards now know the height of the parts underneath
+    ("Parts underneath", kept in the project). New posts are long enough for them, shorter
+    ones are warned about with a fix, and stacking counts them. The heights are estimates
+    where the maker gives none.
+  - Fans: 17, 25, 92 and 120 mm join the list (holes 13.5, 20, 82.5 and 105 mm apart), and
+    "Fan of another size" takes a width and a hole distance, for sizes without one common
+    hole pattern (20, 35 and 70 mm).
+  - The board list is split by kind: circuit boards, cameras, fans, and single posts and
+    other boards.
+  - The question about unsaved changes has its own button texts (Save, Don't save, Cancel).
+    The theme set a minimum width that cut longer texts off ("e without Sa").
+  - Fit test: the lid's test piece leaves its posts out, and a fan or a single post in the
+    middle of a round container's floor no longer comes out as loose pieces.
+  - Project format 20.
 - Push-on lid that follows the box size, with fit presets.
 - Plain-language checks covering impossible sizes, thin walls, holes off the
   edge, holes behind the lid lip, overlapping or too-close holes, a lid that

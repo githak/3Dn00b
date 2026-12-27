@@ -115,14 +115,16 @@ PAGES = (
              "3D view to put a hole right there, and drag it to move it. Common sizes are built "
              "in.",
              1, lambda w: [w.add_holes_card, w.hole_card], _select_first_hole),
-    TourPage("Screw posts for circuit boards",
-             "Choose a board (or a fan) and all its posts appear in the right pattern, ready for "
-             "the screws to cut their own thread, on the floor or under the lid. An outline shows "
-             "where the board will sit; drag it in the 3D view to move the posts together.",
+    TourPage("Screw posts for boards, cameras and fans",
+             "Choose a circuit board, a camera or a fan and all its posts appear in the right "
+             "pattern, ready for the screws to cut their own thread: in the box, under the lid or "
+             "on top of it. An outline shows where the board will sit; drag it in the 3D view to "
+             "move the posts together.",
              2, lambda w: [w.add_posts_card, w.mount_card], _select_first_board),
     TourPage("Choose a lid",
-             "Push-on, snap-on, sliding, screwed down, held by magnets or threaded. For tight "
-             "lids, add a tab or a finger notch so they're easy to open.", 3,
+             "Push-on, snap-on, sliding, screwed down, held by magnets or threaded, or a weather "
+             "lid that reaches down the outside of the box to keep rain out. For tight lids, add "
+             "a tab or a finger notch so they're easy to open.", 3,
              lambda w: [w.lid_card]),
     TourPage("Add text",
              "Put a name or a label on the walls, the lid or the bottom: raised so it stands "

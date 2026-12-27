@@ -25,7 +25,9 @@ from .model import (SIDE_LABELS, ALONG_V, BACK, BOTTOM, BOX, CYLINDER, FRONT, LE
                     point_near_opening, CUT_THROUGH, ENGRAVED, NOTCH, WALL_SURFACES, has_finger_notch,
                     notch_size, KEYHOLE_SURFACE, keyhole_max_spacing, keyhole_openings,
                     keyhole_sizes, keyhole_spacing, tab_sizes, INSERTS, LABEL_DEPTH_RANGE, LABEL_MIN_SIZE, RAISED, RECT,
-                    Label, clamp_label, label_half_extents, label_limits, label_thickness)
+                    Label, clamp_label, label_half_extents, label_limits, label_thickness,
+                    ROUND, SCREWED, flat_clearance, has_weather_lid, lid_is_flat_below, lid_overhang,
+                    lid_prints_upright, lid_reach, skirt_groove_depth, tab_positions)
 
 ERROR, WARNING, INFO = "error", "warning", "info"
 _ORDER = {ERROR: 0, WARNING: 1, INFO: 2}
@@ -108,7 +110,8 @@ def _check_labels(p: Project) -> list[Issue]:
                              f"{_mm(LABEL_MIN_SIZE)} or taller prints well.",
                              fix_values={"size": LABEL_MIN_SIZE},
                              fix_label=f"Make them {_mm(LABEL_MIN_SIZE)}", label_id=here))
-        if label.style == RAISED and label.surface in (LID, BOTTOM):
+        if label.style == RAISED and (label.surface == BOTTOM or
+                                      (label.surface == LID and not lid_prints_upright(p))):
             if label.surface == LID:
                 why = ("The lid is printed upside down, so raised text would be underneath "
                        "it and need supports.")
@@ -209,6 +212,7 @@ def check(project: Project, parts: geometry.Parts | None = None,
         issues += _check_divider_size(project) + _check_inside_corners(project)
     if not has_errors(issues):
         issues += _check_lid(project)
+        issues += _check_lid_printing(project)
         issues += _check_holes(project)
         issues += _check_dividers(project)
         issues += _check_mounts(project)
@@ -283,7 +287,9 @@ def _check_lid(p: Project) -> list[Issue]:
         out.append(Issue(WARNING, "A very short lip won't hold the lid in place well.",
                          "3 to 6 mm works well for most boxes."))
     out += _check_fit_gap(lid)
-    if has_snap_lid(p):
+    if has_weather_lid(p):
+        out += _check_weather_lid(p)
+    elif has_snap_lid(p):
         if lid.lip_height < 3.0:
             out.append(Issue(ERROR, "The lip is too short for the snap-on ridges.",
                              "Make the lip at least 3 mm deep."))
@@ -298,6 +304,64 @@ def _check_lid(p: Project) -> list[Issue]:
         out.append(Issue(INFO, "How well the lid fits depends on your printer and material.",
                          "If it's too tight or too loose, change the Fit and reprint just the lid."))
     return out
+
+
+def _check_weather_lid(p: Project) -> list[Issue]:
+    out = []
+    lid = p.lid
+    skirt = lid.skirt_height
+    deepest = p.outer_height - 3.0
+    if p.fixing.tabs and tab_positions(p):
+        deepest = min(deepest, p.outer_height - tab_sizes(p).thickness - 2.0)
+    if skirt > deepest + 1e-6:
+        what = "would hit the screw tabs" if p.fixing.tabs else "is as deep as the box"
+        fits = deepest >= 5.0
+        out.append(Issue(ERROR, f"The lid's skirt {what}.",
+                         "Make the skirt shorter or the box taller.",
+                         fix_values={"lid.skirt_height": math.floor(deepest * 2) / 2} if fits else None,
+                         fix_label=f"Make the skirt {_mm(math.floor(deepest * 2) / 2)} deep" if fits else ""))
+    if skirt < 4.0:
+        out.append(Issue(ERROR, "The skirt is too short for the ridges that hold the lid.",
+                         "Make it at least 5 mm deep."))
+    left = p.wall - skirt_groove_depth(p)
+    if left < 0.8 - 1e-6:
+        out.append(Issue(ERROR, f"The walls are too thin for the grooves the lid clicks into "
+                         f"(only {_mm(left)} would be left).", "Use walls of 1.6 mm or more."))
+    if lid.gap > SNAP_BUMP - 0.05:
+        out.append(Issue(WARNING, f"With a gap of {lid.gap:.2f} mm the lid's ridges don't reach the "
+                         "walls, so it won't click into place.", "Use the Normal or Loose fit."))
+    out.append(Issue(INFO, "Press the lid down until it clicks. To open it, push its lower edge up "
+                     "with your thumbs.", "If it's too hard to close or open, choose a looser fit "
+                     "and reprint just the lid."))
+    in_lid = [h for h in p.holes if h.surface == LID] \
+        + [m for m in p.mounts if mounts.with_lid(m) and mounts.is_fan(m)] \
+        + [t for t in p.labels if t.surface == LID and t.style == CUT_THROUGH and t.text.strip()]
+    if in_lid:
+        out.append(Issue(INFO, "The lid has openings on top, so rain can get in there.",
+                         "Put openings low in the walls instead, or cover them (a camera's hole "
+                         "with a piece of clear plastic, for example)."))
+    out.append(Issue(INFO, "This lid keeps rain and splashes out, but the box isn't watertight: "
+                     "damp air still gets in slowly.", "For electronics outdoors, put a small bag "
+                     "of silica gel in the box, and print it in PETG or ASA, which stand sun and "
+                     "heat better than PLA."))
+    return out
+
+
+def _check_lid_printing(p: Project) -> list[Issue]:
+    """Posts on top of the lid turn it the right way up for printing: does it need supports?"""
+    if not lid_prints_upright(p):
+        return []
+    if lid_is_flat_below(p):
+        return [Issue(INFO, "The lid is printed the right way up, because posts stand on it.",
+                      "It's flat underneath, so it doesn't need supports.")]
+    if any(mounts.on_lid(m) for m in p.mounts):
+        return [Issue(WARNING, "The lid has posts on both sides, so it can't lie flat on the printer.",
+                      "Turn on supports for the lid in your slicer, or keep the posts on one side.")]
+    part = "thread" if has_threaded_lid(p) else "skirt" if has_weather_lid(p) else "lip"
+    return [Issue(WARNING, f"The lid has posts on top and a {part} underneath, so it can't lie flat "
+                  "on the printer.", "Turn on supports for the lid in your slicer, or choose a flat "
+                  "lid (screwed down, held by magnets or sliding).",
+                  fix_values={"lid.style": SCREWED}, fix_label="Use a screwed-down lid")]
 
 
 def _check_fit_gap(lid) -> list[Issue]:
@@ -476,6 +540,18 @@ def _column_conflicts(p: Project, what: str, lid_hole: float) -> list[Issue]:
                                      "Move it away from the corner.", hole.id))
                     break
     for m in p.mounts:
+        if mounts.on_top(m):
+            name, room = mount_name(p, m), mounts.COLUMN_ROOM - 1e-6
+            if mounts.top_post_column_clearance(p, m) < room:
+                out.append(Issue(ERROR, f"{name}: a post is in the way of one of the lid's screws.",
+                                 "Move it away from the corner.", mount_id=m.id,
+                                 fix=mounts.clamp_mount(p, m, m.u, m.v),
+                                 fix_label="Move to the nearest spot that fits"))
+            elif mounts.column_clearance(p, m) < room:
+                out.append(Issue(WARNING, f"{name}: the board covers one of the lid's screws, so you "
+                                 "have to take it off to open the box.",
+                                 "Move or turn it, or make the box bigger.", mount_id=m.id))
+            continue
         if mounts.column_clearance(p, m) < mounts.COLUMN_ROOM - 1e-6:
             out.append(Issue(ERROR, f"{mount_name(p, m)} runs into one of the lid's {what}.",
                              "Move it away from the corner.", mount_id=m.id,
@@ -527,6 +603,10 @@ def _check_holes(p: Project) -> list[Issue]:
         elif _in_slide_groove(p, hole):
             out.append(Issue(ERROR, f"{name} is where the sliding lid's groove is.",
                              "Move the hole lower.", hole.id, fix, fix_label))
+        elif _behind_lip(p, hole) and has_weather_lid(p):
+            out.append(Issue(ERROR, f"{name} is where the weather lid covers the wall.",
+                             "Move the hole lower, or make the lid's skirt and lip shorter.", hole.id,
+                             fix, fix_label))
         elif _behind_lip(p, hole):
             out.append(Issue(ERROR, f"{name} is behind the lid's lip, so the lid would cover it from inside.",
                              "Move the hole lower, or make the lid's lip shorter.", hole.id, fix, fix_label))
@@ -645,7 +725,12 @@ def _check_notch(p: Project, hole: Hole, name: str, where: str, clearance: float
         if abs(_side_offset(p, hole)) < width / 2 + hole.width / 2 + 1.0:
             out.append(Issue(WARNING, f"{name} runs into the finger notch.",
                              "Move one of them along the wall.", hole.id))
-    if has_lip(p):
+    if has_weather_lid(p):
+        out.append(Issue(WARNING, f"{name} also makes an opening in the lid's skirt, so some rain can "
+                         "get in along the cable.", "A round hole low in a wall, just big enough for "
+                         "the cable, keeps more water out. Let the cable hang down outside before "
+                         "it goes up again, so the drops fall off.", hole.id))
+    elif has_lip(p):
         out.append(Issue(INFO, f"{name}: the lid's lip gets a matching notch, so the cable fits "
                          "with the lid on.", "", hole.id))
     return out
@@ -709,12 +794,14 @@ def _check_fixing(p: Project) -> list[Issue]:
                 if p.wall < 2.0 - 1e-6:
                     out.append(Issue(WARNING, f"Keyholes in a {_mm(p.wall)} wall may break.",
                                      "Walls of 2 mm or more hold better."))
+                # A weather lid sticks out at the back and holds the box off the wall.
+                out_by = f"{4 + math.ceil(lid_overhang(p) * 2) / 2:g} mm"
                 if spacing > 0:
                     text = (f"Hang it on two {screw} screws {_mm(round(spacing, 1))} apart (middle "
-                            f"to middle), with their heads about 4 mm out from the wall.")
+                            f"to middle), with their heads about {out_by} out from the wall.")
                 else:
-                    text = (f"Hang it on one {screw} screw, with its head about 4 mm out from the "
-                            "wall.")
+                    text = (f"Hang it on one {screw} screw, with its head about {out_by} out from "
+                            "the wall.")
                 out.append(Issue(INFO, text, f"The keyholes are in the {where}: put the heads "
                                  "through the big holes and let the box slide down."))
     if f.tabs:
@@ -789,25 +876,34 @@ def _check_dividers(p: Project) -> list[Issue]:
 
 def mount_name(p: Project, m) -> str:
     index = next((i for i, x in enumerate(p.mounts) if x.id == m.id), 0) + 1
-    where = ", under the lid" if mounts.on_lid(m) else ""
+    where = ", under the lid" if mounts.on_lid(m) else ", on the lid" if mounts.on_top(m) else ""
     return f"Posts {index} ({mounts.BOARDS[m.board].short}{where})"
 
 
 def _check_lid_mount(p: Project, m, name: str) -> list[Issue]:
-    """What only posts under the lid need: a lid that lifts off, a board with screw
+    """What only posts under the lid need: a lid that doesn't slide, a board with screw
     holes, and room below for the board and its parts."""
     if not p.lid.enabled:
         return [Issue(ERROR, f"{name}: the posts are under the lid, but there's no lid.",
                       "Turn the lid on, or move the posts to the floor.", mount_id=m.id)]
-    if p.lid.style in (SLIDING, THREADED):
-        what = "slides in" if p.lid.style == SLIDING else "screws on"
-        return [Issue(ERROR, f"{name}: posts under the lid don't work with a lid that {what}.",
-                      "Use a push-on, snap-on, screwed-down or magnetic lid, or move the posts "
-                      "to the floor.", mount_id=m.id)]
+    if p.lid.style == SLIDING:
+        return [Issue(ERROR, f"{name}: posts under the lid would stop it from sliding in.",
+                      "Use another kind of lid, or put the posts on top of the lid or on the "
+                      "floor.", mount_id=m.id)]
     if mounts.has_guides(m):
         return [Issue(ERROR, f"{name}: this board has no screw holes, so it can't hang under "
-                      "the lid.", "Move it to the floor.", mount_id=m.id)]
+                      "the lid.", "Move it to the floor, or on top of the lid.", mount_id=m.id)]
     out = []
+    if has_threaded_lid(p):
+        out.append(Issue(INFO, f"{name}: the {'board turns' if mounts.board_size(m) else 'posts turn'} "
+                         "with the lid when you screw it on.",
+                         "Leave its cables long enough to twist a few turns, or plug them in last.",
+                         mount_id=m.id))
+    if mounts.BOARDS[m.board].kind == mounts.KIND_CAMERA:
+        out.append(Issue(INFO, f"{name}: the lens points down into the box.",
+                         "To look out through the lid, screw the camera on the other way round, with "
+                         "its lens towards the lid: set “Parts underneath” to the height of the lens, "
+                         "and add a hole for it in the lid.", mount_id=m.id))
     low, _ = mounts.reach(p, m)
     what = "board and its parts" if mounts.board_size(m) else "posts"
     if low < p.bottom + 1.0:
@@ -834,6 +930,65 @@ def _check_lid_mount(p: Project, m, name: str) -> list[Issue]:
     return out
 
 
+def _check_top_mount(p: Project, m, name: str) -> list[Issue]:
+    """What only posts on top of the lid need: a lid, and a place on it."""
+    if not p.lid.enabled:
+        return [Issue(ERROR, f"{name}: the posts are on the lid, but there's no lid.",
+                      "Turn the lid on, or move the posts to the floor.", mount_id=m.id)]
+    out = []
+    fix = mounts.clamp_mount(p, m, m.u, m.v)
+    fix_label = "Move to the nearest spot that fits"
+    guided = mounts.has_guides(m)
+    if mounts.top_post_clearance(p, m) < -1e-6:
+        out.append(Issue(ERROR, f"{name}: a {'corner guide' if guided else 'post'} is off the edge of "
+                         "the lid.", "Move it further in, or turn it.", mount_id=m.id, fix=fix,
+                         fix_label=fix_label))
+    elif mounts.clearance(p, m) < -1e-6:
+        if has_sliding_lid(p):
+            low = p.outer_height + 0.5 - mounts.board_bottom(p, m) + mounts.underside(m)
+            if low > 1e-6:
+                longer = math.ceil((m.length + low) * 2) / 2
+                out.append(Issue(ERROR, f"{name}: the board would hit the walls beside the sliding "
+                                 "lid.", f"Make the posts at least {_mm(longer)} long.",
+                                 mount_id=m.id, fix_values={"length": longer},
+                                 fix_label=f"Make the posts {_mm(longer)} long"))
+        else:
+            better = fix if fix is not None and mounts.clearance(p, m, *fix) >= -1e-6 else None
+            out.append(Issue(WARNING, f"{name}: the board sticks out past the edge of the lid.",
+                             "That works, but it's easy to knock against. Move or turn it, or make "
+                             "the box bigger.", mount_id=m.id, fix=better,
+                             fix_label=fix_label if better else ""))
+    if guided:
+        out.append(Issue(INFO, f"{name}: this board has no screw holes, so on the lid only its "
+                         "corner guides hold it.", "Hold it down with a strip of tape or a rubber "
+                         "band if the box moves around.", mount_id=m.id))
+    if mounts.is_fan(m):
+        d = mounts.fan_opening(m)
+        if flat_clearance(p, LID, m.u, m.v) < d / 2 - 1e-6:
+            out.append(Issue(WARNING, f"{name}: part of the fan's opening is over the edge of the box, "
+                             "so less air gets through.", "Move it further in, or use a smaller fan.",
+                             mount_id=m.id))
+        out.append(Issue(INFO, f"{name}: the lid gets a round opening of {_mm(d)} for the fan to "
+                         "blow through.", "Turn the fan so it blows the way you want: the arrow on "
+                         "its side shows which way.", mount_id=m.id))
+    r = mounts.post_radius(m)
+    posts = mounts.post_positions(m)
+    for hole in p.holes:
+        if hole.surface == LID and any(point_near_opening(p, hole, x, y, r) for x, y in posts):
+            out.append(Issue(WARNING, f"{hole_name(p, hole)} is under a post of {name}.",
+                             "Move the hole or the posts.", hole.id))
+    for label in p.labels:
+        if label.surface != LID or not label.text.strip():
+            continue
+        hu, hv = label_half_extents(label)
+        area = Hole(surface=LID, kind=RECT, width=2 * hu, height=2 * hv, u=label.u, v=label.v)
+        if any(opening_gap(p, area, Hole(surface=LID, kind=ROUND, diameter=2 * r, u=x, v=y)) < 0
+               for x, y in posts):
+            out.append(Issue(WARNING, f"{label_name(p, label)} is under a post of {name}.",
+                             "Move the text or the posts.", label_id=label.id))
+    return out
+
+
 def _check_mounts(p: Project) -> list[Issue]:
     out = []
     xs, ys = divider_positions(p) if has_dividers(p) else ([], [])
@@ -856,30 +1011,57 @@ def _check_mounts(p: Project) -> list[Issue]:
         top = mounts.board_bottom(p, m) + (mounts.BOARD_THICKNESS if size else 0.0)
         top = max(top, mounts.holder_top(p, m))          # corner guides reach above the board
         ceiling = lid_ceiling(p)
-        lid_mount = mounts.on_lid(m)
+        lid_mount, on_top = mounts.on_lid(m), mounts.on_top(m)
         if lid_mount:
             out += _check_lid_mount(p, m, name)
-            if not p.lid.enabled or p.lid.style in (SLIDING, THREADED) or guided:
+            if not p.lid.enabled or p.lid.style == SLIDING or guided:
                 continue                             # nothing else to check until that's fixed
+        if on_top and not p.lid.enabled:
+            out += _check_top_mount(p, m, name)
+            continue
         if mounts.is_custom(m) and not mounts.holes_on_board(m):
             what = "the hole is outside" if m.board == "custom1" else "the holes don't fit on"
-            out.append(Issue(ERROR, f"{name}: {what} the board.",
-                             "Check the board size and where the holes are.", mount_id=m.id))
+            thing = "fan" if mounts.is_fan(m) else "board"
+            out.append(Issue(ERROR, f"{name}: {what} the {thing}.",
+                             f"Check the {thing}'s size and where the holes are.", mount_id=m.id))
             continue
+        if mounts.is_fan(m) and mounts.fan_opening(m) < 5.0:
+            out.append(Issue(ERROR, f"{name}: the screw holes are too close together for this screw "
+                             "size.", "Check how far apart they are, or use smaller screws.",
+                             mount_id=m.id))
+            continue
+        if on_top:
+            out += _check_top_mount(p, m, name)
+        below = mounts.underside(m)
+        if below > 0 and m.length < mounts.shortest_post(m) - 1e-6:
+            longer = mounts.roomy_post(m)
+            out.append(Issue(WARNING, f"{name}: the parts under the board are about {_mm(below)} tall, "
+                             f"but the posts are only {_mm(m.length)} long.",
+                             "Make the posts longer, or change “Parts underneath” if yours are lower.",
+                             mount_id=m.id, fix_values={"length": longer},
+                             fix_label=f"Make the posts {_mm(longer)} long"))
         if m.board == "custom2" and m.spacing_x == 0 and m.spacing_y == 0:
             out.append(Issue(ERROR, f"{name}: both holes are in the same place.",
                              "Set how far apart the holes are.", mount_id=m.id))
             continue
-        if top > ceiling and not lid_mount:
+        if top > ceiling and not mounts.with_lid(m):
             what = "board" if size else "posts"
             out.append(Issue(ERROR, f"{name}: the {what} would stick out of the top of the box.",
                              "Make the posts shorter or the box taller.", mount_id=m.id))
         room = mounts.clearance(p, m)
         need = mounts.needed_clearance(p, m)
-        fix = mounts.clamp_mount(p, m, m.u, m.v)
+        fix = mounts.clamp_mount(p, m, m.u, m.v) if room < need - 1e-6 else None
         fix_label = "Move to the nearest spot that fits"
         under_lip = lid_mount and has_lip(p)        # under the lid: measured inside its lip
-        if room < 0 and under_lip:
+        if on_top:
+            pass                                    # its place on the lid: see _check_top_mount
+        elif room < need - 1e-6 and lid_mount and has_threaded_lid(p):
+            what = "board" if size else "posts"
+            out.append(Issue(ERROR if room < 0 else WARNING, f"{name}: the {what} "
+                             f"{'would hit' if room < 0 else 'nearly touches'} the container's neck "
+                             "when the lid turns.", "Move it to the middle of the lid, or use a wider "
+                             "container.", mount_id=m.id, fix=fix, fix_label=fix_label))
+        elif room < 0 and under_lip:
             what = "board" if size else "posts"
             out.append(Issue(ERROR, f"{name}: the {what} would hit the lid's lip.",
                              "Move it further in, or turn it.", mount_id=m.id, fix=fix,
@@ -918,7 +1100,7 @@ def _check_mounts(p: Project) -> list[Issue]:
         r = mounts.post_radius(m)
         posts = mounts.post_positions(m)
         reach = r + 0.8 + divider_fillet(p)
-        if lid_mount:
+        if mounts.with_lid(m):
             pass                                    # dividers and floor holes: see _check_lid_mount
         elif any(abs(x - dx) < reach for x, _ in posts for dx in xs) or \
                 any(abs(y - dy) < reach for _, y in posts for dy in ys):
@@ -933,7 +1115,7 @@ def _check_mounts(p: Project) -> list[Issue]:
                                  "Move it into one compartment, or use lower dividers.",
                                  mount_id=m.id))
         for hole in p.holes:
-            if not lid_mount and hole.surface == BOTTOM and any(
+            if not mounts.with_lid(m) and hole.surface == BOTTOM and any(
                     point_near_opening(p, hole, x, y, r) for x, y in posts):
                 out.append(Issue(WARNING, f"{hole_name(p, hole)} is under a post of {name}.",
                                  "Move the hole or the posts.", hole.id))
@@ -975,14 +1157,27 @@ def _check_frames(p: Project, m, name: str) -> list[Issue]:
     return out
 
 
+def _swept_box(p: Project, m, other) -> tuple[float, float, float, float]:
+    """The area a set covers, as far as `other` is concerned. Under a lid that screws on it
+    passes over everything it can reach while turning."""
+    if not (has_threaded_lid(p) and mounts.on_lid(m) and not mounts.on_lid(other)):
+        return mounts.footprint_box(m)
+    points = mounts.outline_corners(m) or mounts.post_positions(m)
+    r = max(math.hypot(x, y) for x, y in points)
+    r += 0.0 if mounts.board_size(m) else mounts.post_radius(m)
+    return -r, r, -r, r
+
+
 def _check_stacking(p: Project, a, b) -> list[Issue]:
     """Two sets of posts whose areas overlap, seen from above.
 
     That's fine when one board sits high enough above the other: flat boards
     are approved, boards with tall connectors get a reminder to check.
     """
-    ax0, ax1, ay0, ay1 = mounts.footprint_box(a)
-    bx0, bx1, by0, by1 = mounts.footprint_box(b)
+    if mounts.on_top(a) != mounts.on_top(b):
+        return []                                   # the lid is between them
+    ax0, ax1, ay0, ay1 = _swept_box(p, a, b)
+    bx0, bx1, by0, by1 = _swept_box(p, b, a)
     if ax1 <= bx0 or bx1 <= ax0 or ay1 <= by0 or by1 <= ay0:
         return []
     if mounts.on_lid(a) != mounts.on_lid(b):
@@ -998,8 +1193,8 @@ def _check_stacking(p: Project, a, b) -> list[Issue]:
                           "Check that the tallest parts of both fit: their height varies between "
                           "board versions.", mount_id=lid_set.id)]
         return []
-    # Both on the floor, or both under the lid: "lower" is the one nearer its surface,
-    # and heights are measured from that surface (up from the floor, down from the lid).
+    # Both on the floor, both under the lid or both on it: "lower" is the one nearer its
+    # surface, and heights are measured from that surface (down for posts under the lid).
     lower, upper = sorted((a, b), key=lambda m: m.length)
     low_name, up_name = mount_name(p, lower), mount_name(p, upper)
     lid = mounts.on_lid(a)
@@ -1007,7 +1202,8 @@ def _check_stacking(p: Project, a, b) -> list[Issue]:
     if mounts.has_guides(upper):
         # Its supports and corner guides stand on the floor, all over its area.
         return [Issue(ERROR, f"{up_name} can't sit above {low_name}: its supports and corner "
-                      "guides stand on the floor.", "Move one of them so they don't overlap.",
+                      f"guides stand on the {'lid' if mounts.on_top(upper) else 'floor'}.",
+                      "Move one of them so they don't overlap.",
                       mount_id=upper.id)]
     # The posts of the farther set reach past the nearer board: not through it.
     corners = mounts.outline_corners(lower)
@@ -1027,7 +1223,7 @@ def _check_stacking(p: Project, a, b) -> list[Issue]:
             return []           # a single post under a board just supports it
         return [Issue(WARNING, f"{low_name} and {up_name} overlap.", "Move one of them.",
                       mount_id=b.id)]
-    need = mounts.room_above(lower)
+    need = mounts.room_above(lower) + mounts.underside(upper)
     if gap < need - 1e-6:
         if gap <= 0:
             return [Issue(ERROR, f"{low_name} and {up_name} overlap at the same height.",
@@ -1089,7 +1285,7 @@ def _behind_lip(p: Project, hole: Hole) -> bool:
     if not has_lip(p) or hole.surface in (BOTTOM, LID):
         return False
     z = p.outer_height / 2 + hole.v
-    return z + hole.half_extents[1] > p.outer_height - p.lid.lip_height
+    return z + hole.half_extents[1] > p.outer_height - lid_reach(p)
 
 
 PART_NAMES = {"body": "box", "lid": "lid"}

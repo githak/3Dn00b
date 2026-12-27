@@ -352,7 +352,7 @@ def test_screw_post_controls(window):
     from PySide6.QtTest import QTest
     window.width_spin.setValue(110)
     window.depth_spin.setValue(80)
-    window.board_combo.setCurrentIndex(window.board_combo.findData("rpi-zero"))
+    window.choose_board("rpi-zero")
     QTest.mouseClick(window.add_posts_button, Qt.MouseButton.LeftButton)
     window.rebuild()
     m = window.project.mounts[0]
@@ -378,7 +378,7 @@ def test_board_without_screw_holes_hides_the_screw_controls(window):
     from PySide6.QtTest import QTest
     window.width_spin.setValue(110)
     window.depth_spin.setValue(80)
-    window.board_combo.setCurrentIndex(window.board_combo.findData("esp32-s3"))
+    window.choose_board("esp32-s3")
     QTest.mouseClick(window.add_posts_button, Qt.MouseButton.LeftButton)
     window.rebuild()
     assert window.project.mounts[0].board == "esp32-s3"
@@ -393,7 +393,7 @@ def test_board_without_screw_holes_hides_the_screw_controls(window):
     assert "screw post" not in window.parts_summary.text()
     window.tabs.setCurrentIndex(2)
     # A board with screw holes brings them back.
-    window.board_combo.setCurrentIndex(window.board_combo.findData("pico"))
+    window.choose_board("pico")
     QTest.mouseClick(window.add_posts_button, Qt.MouseButton.LeftButton)
     window.rebuild()
     assert form.isRowVisible(window.screw_combo)
@@ -408,7 +408,7 @@ def test_posts_under_the_lid_controls(window):
     window.depth_spin.setValue(80)
     window.height_spin.setValue(60)
     assert not window.project.lid.enabled
-    window.board_combo.setCurrentIndex(window.board_combo.findData("rpi-zero"))
+    window.choose_board("rpi-zero")
     window.mount_where.setCurrentIndex(window.mount_where.findData(LID))
     QTest.mouseClick(window.add_posts_button, Qt.MouseButton.LeftButton)
     window.rebuild()
@@ -433,7 +433,7 @@ def test_fan_under_the_lid(window):
     from PySide6.QtTest import QTest
     from threedn00b.model import LID
     window.lid_check.setChecked(True)
-    window.board_combo.setCurrentIndex(window.board_combo.findData("fan40"))
+    window.choose_board("fan40")
     window.mount_where.setCurrentIndex(window.mount_where.findData(LID))
     QTest.mouseClick(window.add_posts_button, Qt.MouseButton.LeftButton)
     window.rebuild()
@@ -1271,3 +1271,116 @@ def test_heat_set_insert_switches(window):
     assert window.lid_inserts.isVisibleTo(window)
     window.lid_inserts.setChecked(True)
     assert window.project.lid.inserts
+
+
+def test_save_question_buttons_show_their_whole_text(window):
+    """The first button used to be cut off ("e without Sa")."""
+    window.width_spin.setValue(90)                                # something to save
+    box, save, discard = window._save_question()
+    assert [b.text() for b in (save, discard)] == ["Save", "Don't save"]
+    box.addButton("Close without Saving, in many words", box.ButtonRole.ApplyRole)
+    box.show()
+    QApplication.processEvents()
+    for button in box.buttons():
+        assert button.width() >= button.sizeHint().width()
+    box.close()
+
+
+@pytest.mark.parametrize("answer,closes", [("Save", False), ("Don't save", True), ("Cancel", False)])
+def test_answers_to_the_save_question(window, monkeypatch, answer, closes):
+    from PySide6.QtWidgets import QMessageBox
+    monkeypatch.setattr(window, "save_project", lambda: False)    # as when saving is cancelled
+    window.width_spin.setValue(90)
+
+    def click(box):
+        next(b for b in box.buttons() if b.text() == answer).click()
+    monkeypatch.setattr(QMessageBox, "exec", click)
+    assert window._confirm_discard() is closes
+    window.undo_stack.setClean()
+
+
+def test_boards_are_listed_by_kind(window):
+    from threedn00b import mounts
+    seen = []
+    for i in range(window.board_kind.count()):
+        window.board_kind.setCurrentIndex(i)
+        seen.append([window.board_combo.itemData(j) for j in range(window.board_combo.count())])
+    assert seen == [mounts.boards_of(kind) for kind in mounts.KIND_LABELS]
+    window.choose_board("rpi-cam-hq")
+    assert window.board_kind.currentText() == "Cameras"
+    assert window.board_combo.currentText() == "Raspberry Pi HQ Camera"
+
+
+def test_camera_on_top_of_the_lid(window):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from threedn00b.model import LID, LID_TOP, SCREWED
+    window.choose_board("rpi-cam")
+    window.mount_where.setCurrentIndex(window.mount_where.findData(LID_TOP))
+    QTest.mouseClick(window.add_posts_button, Qt.MouseButton.LeftButton)
+    window.rebuild()
+    p = window.project
+    assert p.lid.enabled and p.mounts[0].surface == LID_TOP
+    assert "on top of the lid" in window.mount_list.item(0).text()
+    assert "ribbon cable" in window.mount_info.text()
+    assert window.mount_form.isRowVisible(window.underside) and window.underside.value() == 3.0
+    assert len(window.viewer._mount_items) == 5                   # the outline and four posts
+    window.show_lid_action.setChecked(False)
+    window.rebuild()
+    assert not window.viewer._mount_items                         # hidden with the lid
+    window.show_lid_action.setChecked(True)
+    # A push-on lid would need supports now; one click makes it a flat one.
+    row = next(i for i in range(window.issue_list.count())
+               if "can't lie flat" in window.issue_list.item(i).text())
+    window.issue_list.setCurrentRow(row)
+    QTest.mouseClick(window.fix_button, Qt.MouseButton.LeftButton)
+    assert window.project.lid.style == SCREWED
+    assert "right way up" in window.lid_tip.text()
+    # Shorter posts than the parts underneath: a warning, with a fix for these posts.
+    window.post_length.setValue(2.0)
+    window.rebuild()
+    assert "parts under the board" in window.mount_problem.text()
+    row = next(i for i in range(window.issue_list.count())
+               if "parts under the board" in window.issue_list.item(i).text())
+    window.issue_list.setCurrentRow(row)
+    QTest.mouseClick(window.fix_button, Qt.MouseButton.LeftButton)
+    assert window.project.mounts[0].length == 6.0
+    window.mount_surface.setCurrentIndex(window.mount_surface.findData(LID))
+    window.mount_surface.activated.emit(window.mount_surface.currentIndex())
+    assert window.project.mounts[0].surface == LID
+    assert "upside down" in window.lid_tip.text()
+
+
+def test_fan_fields(window):
+    window.lid_check.setChecked(True)
+    window.add_mount("fan25")
+    form = window.mount_form
+    assert form.labelForField(window.parts_height).text() == "Fan thickness"
+    assert window.parts_height.value() == 10.0 and not form.isRowVisible(window.underside)
+    window.parts_height.setValue(7.0)
+    assert window.project.mounts[0].parts_height == pytest.approx(5.4)
+    window.add_mount("custom-fan")
+    assert form.isRowVisible(window.board_w) and form.isRowVisible(window.spacing_x)
+    assert not form.isRowVisible(window.board_d) and not form.isRowVisible(window.spacing_y)
+    window.board_w.setValue(35.0)
+    window.spacing_x.setValue(29.0)
+    m = window.project.mounts[1]
+    assert (m.board_width, m.spacing_x) == (35.0, 29.0)
+    window.add_mount("pico")
+    assert form.labelForField(window.parts_height).text() == "Parts on top"
+
+
+def test_weather_lid_controls(window):
+    from threedn00b.model import WEATHER
+    window.lid_check.setChecked(True)
+    window.lid_style.setCurrentIndex(window.lid_style.findData(WEATHER))
+    window.lid_style.activated.emit(window.lid_style.currentIndex())
+    form = window.lid_form
+    assert form.isRowVisible(window.skirt_height) and form.isRowVisible(window.lip_height)
+    assert not form.isRowVisible(window.lid_opening)
+    window.skirt_height.setValue(14.0)
+    window.rebuild()
+    assert window.project.lid.skirt_height == 14.0
+    assert window.viewer.lid_offset > 14.0                        # drawn clear of the box
+    assert "84.5 × 64.5 × 42 mm" in window.size_summary.text()     # wider with the lid on
+    assert not validation_errors(window)

@@ -2811,7 +2811,7 @@ def test_posts_under_the_lid_checks():
     p.lid.enabled = False
     assert "but there's no lid" in messages(validation.check(p))
     p.lid.enabled, p.lid.style = True, "sliding"
-    assert "lid that slides in" in messages(validation.check(p))
+    assert "stop it from sliding in" in messages(validation.check(p))
     p.lid.style = PUSH_ON
     m.length = 54.0                                   # board and parts down to the floor
     assert "reach down to the floor" in messages(validation.check(p))
@@ -2854,9 +2854,9 @@ def test_two_sets_under_the_lid():
 
 
 def test_fans_on_the_floor_and_under_the_lid():
-    assert sorted(k for k, b in mounts.BOARDS.items() if b.fan) == ["fan30", "fan40", "fan50",
-                                                                    "fan60", "fan80"]
-    spacing = {"fan30": 24.0, "fan40": 32.0, "fan50": 40.0, "fan60": 50.0, "fan80": 71.5}
+    spacing = {"fan17": 13.5, "fan25": 20.0, "fan30": 24.0, "fan40": 32.0, "fan50": 40.0,
+               "fan60": 50.0, "fan80": 71.5, "fan92": 82.5, "fan120": 105.0}
+    assert sorted(k for k, b in mounts.BOARDS.items() if b.fan) == sorted([*spacing, "custom-fan"])
     for key, apart in spacing.items():
         xs = sorted({round(x, 3) for x, _ in mounts.BOARDS[key].holes})
         assert xs[1] - xs[0] == pytest.approx(apart)
@@ -2991,3 +2991,368 @@ def test_double_click_on_a_divider():
     _, y = divider_place(p, "divider-y1")
     found = picking.surface_at(p, (-30.0, y - t / 2, 12.0), (0.0, -1.0, 0.0), "body")
     assert found[0] == "divider-y1" and found[1] == pytest.approx(-30.0)
+
+
+# ---- weather lids: a skirt down the outside of the walls ------------------------------
+
+from threedn00b.model import (LID_STYLE_LABELS, LID_TOP, NOTCH, RAISED, WEATHER,  # noqa: E402
+                              Label, fix_notches, hole_center_3d)
+
+def weather_box(shape=BOX, **kw):
+    p = default_project(shape)
+    p.lid.enabled, p.lid.style = True, WEATHER
+    for k, v in kw.items():
+        setattr(p.lid if hasattr(p.lid, k) else p, k, v)
+    return p
+
+
+@pytest.mark.parametrize("shape", [BOX, CYLINDER])
+@pytest.mark.parametrize("fit", ["tight", "normal", "loose"])
+@pytest.mark.parametrize("skirt,lip", [(6.0, 3.0), (10.0, 5.0), (15.0, 20.0)])
+def test_weather_lid_fits_and_clicks(shape, fit, skirt, lip):
+    p = weather_box(shape, fit=fit, skirt_height=skirt, lip_height=lip)
+    assert not validation.has_errors(validation.check(p))
+    parts = geometry.build_parts(p)
+    assert geometry.piece_count(parts.body) == geometry.piece_count(parts.lid) == 1
+    assert geometry.overlap_volume(parts.body, parts.lid) == pytest.approx(0.0, abs=1e-6)
+    # The ridges sit in their grooves; lifted a little they catch under the grooves' top.
+    assert geometry.overlap_volume(parts.body, parts.lid.translate([0, 0, 0.8])) > 0.5
+    # It covers the outside of the walls all round, as deep as the skirt is set.
+    lo, hi = geometry._bounds(parts.lid)
+    grow = p.lid.gap + 2.0
+    assert hi[0] == pytest.approx(p.outer_width / 2 + grow, abs=0.02)
+    assert hi[1] == pytest.approx(p.outer_depth / 2 + grow, abs=0.02)
+    assert lo[2] == pytest.approx(p.outer_height - max(skirt, lip), abs=0.001)
+
+
+@pytest.mark.parametrize("radius,inside", [(0.0, "sharp"), (15.0, "sharp"), (4.0, "rounded")])
+def test_weather_lid_follows_the_corners(radius, inside):
+    p = weather_box(corner_radius=radius, inside_corners=inside)
+    parts = geometry.build_parts(p)
+    assert geometry.overlap_volume(parts.body, parts.lid) == pytest.approx(0.0, abs=1e-6)
+    assert not validation.has_errors(validation.check(p, parts))
+
+
+def test_weather_lid_checks():
+    p = weather_box()
+    assert "isn't watertight" in messages(validation.check(p))
+    p.holes = [Hole(FRONT, 6.0, 0.0, 14.0)]                    # 6 mm below the top: under the skirt
+    issue = next(i for i in validation.check(p) if i.hole_id)
+    assert "weather lid covers the wall" in issue.message
+    p.holes[0].u, p.holes[0].v = issue.fix
+    assert not validation.has_errors(validation.check(p))
+    p.holes = [Hole(LID, 6.0)]
+    assert "openings on top" in messages(validation.check(p))
+    p.holes = []
+    p.lid.skirt_height = 39.0                                   # almost down to the table
+    issue = next(i for i in validation.check(p) if i.level == validation.ERROR)
+    assert "as deep as the box" in issue.message and issue.fix_values == {"lid.skirt_height": 37.0}
+    p.fixing.tabs = True
+    issue = next(i for i in validation.check(p) if i.level == validation.ERROR)
+    assert "screw tabs" in issue.message
+    p.lid.skirt_height = issue.fix_values["lid.skirt_height"]
+    assert not validation.has_errors(validation.check(p))
+    p.fixing.tabs, p.lid.skirt_height = False, 10.0
+    p.wall = 1.0
+    assert "too thin for the grooves" in messages(validation.check(p))
+    p.wall, p.lid.fit, p.lid.custom_gap = 2.0, "custom", 0.55
+    assert "won't click" in messages(validation.check(p))
+    p.lid.fit, p.fixing.keyholes = "normal", True
+    assert "about 6.5 mm out" in messages(validation.check(p))   # the lid holds it off the wall
+
+
+@pytest.mark.parametrize("shape,surface", [(BOX, RIGHT), (BOX, FRONT), (CYLINDER, SIDE)])
+def test_cable_notch_with_a_weather_lid(shape, surface):
+    p = weather_box(shape)
+    u = 40.0 if surface == SIDE else 5.0
+    p.holes = [Hole(surface=surface, kind=NOTCH, width=6.0, height=9.0, u=u)]
+    fix_notches(p)
+    parts = geometry.build_parts(p)
+    assert geometry.piece_count(parts.lid) == 1
+    assert "rain can get in along the cable" in messages(validation.check(p, parts))
+    # A 5 mm cable at the bottom of the notch comes out past the closed lid ...
+    (x, y, _), (nx, ny, _) = hole_center_3d(p, p.holes[0])
+    z = p.outer_height - 9.0 + 3.0
+
+    def through(height):
+        start = [x + 10 * nx, y + 10 * ny, height]
+        end = [x - 10 * nx, y - 10 * ny, height]
+        return not parts.lid.ray_cast(start, end) and not parts.body.ray_cast(start, end)
+    assert through(z) and through(z + 2.0) and through(z - 2.0)
+    # ... and above it the skirt still covers the notch in the wall.
+    assert not through(p.outer_height - 1.0)
+
+
+def test_weather_lid_without_a_cut_in_the_skirt_for_a_deep_notch():
+    p = weather_box(skirt_height=6.0)
+    p.holes = [Hole(surface=FRONT, kind=NOTCH, width=5.0, height=16.0)]
+    fix_notches(p)
+    assert geometry.notch_skirt_top(p, p.holes[0]) is None       # the cable comes out below it
+    whole = geometry.build_lid(weather_box(skirt_height=6.0))
+    lo, _ = geometry._bounds(whole)
+    skirt = geometry.build_lid(p)
+    front = -p.outer_depth / 2 - 1.0
+    assert skirt.ray_cast([0, front - 5, lo[2] + 2.0], [0, front + 0.5, lo[2] + 2.0])
+
+
+def test_weather_lid_fit_test_and_saving(tmp_path):
+    p = weather_box(skirt_height=12.0)
+    pieces = geometry.fit_test_parts(p)
+    assert set(pieces) == {"box-top", "lid"}
+    assert all(geometry.piece_count(m) == 1 for m in pieces.values())
+    lo, hi = geometry._bounds(pieces["box-top"])
+    assert hi[2] - lo[2] >= 12.0                                # all that the skirt covers
+    path = tmp_path / "weather.3dn00b"
+    project_io.save_project(p, path)
+    assert project_io.load_project(path) == p
+
+
+def test_a_click_on_the_skirt_is_not_the_lids_top():
+    p = weather_box()
+    assert picking.surface_at(p, (0, -32.0, 35.0), (0, -1, 0), "lid") is None
+    assert picking.surface_at(p, (3.0, 4.0, 42.0), (0, 0, 1), "lid") == (LID, 3.0, 4.0)
+
+
+# ---- posts on top of the lid ------------------------------------------------------------
+
+@pytest.mark.parametrize("style", list(LID_STYLE_LABELS))
+def test_posts_on_top_of_every_lid(style):
+    p = posts_lid_box(style=style)
+    if style == "threaded":
+        p = weather_box(CYLINDER, style=style, thickness=2.0)
+        p.diameter = 90.0
+    if style == MAGNETS:
+        p.lid.thickness = 4.0
+    m = mounts.new_mount(p, "pico", LID_TOP)
+    p.mounts = [m]
+    assert not validation.has_errors(validation.check(p))
+    parts = geometry.build_parts(p)
+    assert geometry.piece_count(parts.lid) == 1
+    top = mounts.base_z(p, m)
+    assert geometry._bounds(parts.lid)[1][2] == pytest.approx(top + 6.0, abs=0.01)
+    x, y = mounts.post_positions(m)[0]
+    assert parts.lid.ray_cast([x + 2.0, y, top + 20], [x + 2.0, y, top + 3])      # the post
+    assert not parts.lid.ray_cast([x, y, top + 20], [x, y, top + 3])              # its screw hole
+    # It is printed the right way up: the ends of the posts are the highest points.
+    lid = parts.printable()["lid"]
+    lo, hi = geometry._bounds(lid)
+    assert parts.lid_upright and lo[2] == pytest.approx(0.0, abs=1e-6)
+    assert lid.slice(hi[2] - 0.5).area() < 100.0
+    text = messages(validation.check(p, parts))
+    if style in (SCREWED_LID, MAGNETS, "sliding"):
+        assert "right way up" in text and "supports" not in text
+    else:
+        assert "can't lie flat" in text
+    # The fit test lid leaves those posts out, and is printed upside down as usual.
+    ring = geometry.fit_test_parts(p)["lid"]
+    assert ring.slice(0.2).area() > 100.0 and geometry.piece_count(ring) == 1
+
+
+def test_posts_on_top_of_the_lid_checks():
+    p = posts_lid_box(style=SCREWED_LID)
+    m = mounts.new_mount(p, "rpi-zero", LID_TOP)
+    p.mounts = [m]
+    p.lid.enabled = False
+    assert "but there's no lid" in messages(validation.check(p))
+    p.lid.enabled = True
+    m.u = 40.0                                                   # two posts past the edge
+    issue = next(i for i in validation.check(p) if i.mount_id and i.level == validation.ERROR)
+    assert "off the edge" in issue.message
+    m.u, m.v = issue.fix
+    assert not validation.has_errors(validation.check(p))
+    m.u, m.v = 22.0, -24.0                                       # over the lid's screw
+    assert "screw" in messages(i for i in validation.check(p) if i.mount_id and i.level != "info")
+    m.u, m.v = mounts.clamp_mount(p, m, 22.0, -24.0)
+    assert not [i for i in validation.check(p) if i.mount_id and i.level != "info"]
+    x, y = mounts.post_positions(m)[0]
+    p.holes = [Hole(LID, 5.0, x, y)]
+    assert "is under a post" in messages(validation.check(p))
+    p.holes = []
+    p.labels = [Label(text="Hi", surface=LID, u=x, v=y, style=RAISED)]
+    issues = messages(validation.check(p))
+    assert "is under a post" in issues and "upside down" not in issues
+    p.labels = []
+    p.mounts = [mounts.new_mount(p, "pico", LID_TOP), mounts.new_mount(p, "pico", LID),
+                mounts.new_mount(p, "pico")]                     # over, under and in the box
+    issues = validation.check(p)
+    assert not validation.has_errors(issues) and "both sides" in messages(issues)
+    assert geometry.piece_count(geometry.build_lid(p)) == 1
+
+
+def test_fit_test_lid_has_no_posts():
+    p = weather_box(CYLINDER, style="threaded", wall=3.0, thickness=3.0)
+    p.diameter, p.height = 118.0, 72.0
+    m = mounts.new_mount(p, "rpi-cam-gs", LID)
+    m.u, m.v = mounts.clamp_mount(p, m, 60.0, 0.0)               # as near the thread as it goes
+    p.mounts = [m]
+    assert not validation.has_errors(validation.check(p))
+    with_posts = geometry.fit_test_parts(p)["lid"]
+    p.mounts = []
+    assert geometry.piece_count(with_posts) == 1
+    assert with_posts.volume() == pytest.approx(geometry.fit_test_parts(p)["lid"].volume())
+
+
+@pytest.mark.parametrize("board", ["single", "fan17", "fan25", "fan40", "custom-fan"])
+@pytest.mark.parametrize("u,v,turn", [(0, 0, 0), (20, 0, 0), (12, 17, 90), (-30, 20, 0)])
+def test_fit_test_keeps_posts_on_the_floor_in_one_piece(board, u, v, turn):
+    for shape in (BOX, CYLINDER):
+        p = default_project(shape)
+        p.width, p.depth, p.diameter, p.height = 140.0, 120.0, 140.0, 60.0
+        m = mounts.new_mount(p, board)
+        m.u, m.v, m.rotation = float(u), float(v), turn
+        p.mounts = [m]
+        assert not validation.has_errors(validation.check(p))
+        assert all(geometry.piece_count(q) == 1 for q in geometry.fit_test_parts(p).values())
+
+
+def test_a_board_wider_than_the_lid():
+    p = default_project(BOX)
+    p.width, p.depth, p.height, p.lid.enabled = 75.0, 64.0, 40.0, True
+    m = mounts.new_mount(p, "rpi-ab", LID_TOP)
+    p.mounts = [m]
+    issues = validation.check(p)
+    assert not validation.has_errors(issues)
+    assert "sticks out past the edge of the lid" in messages(issues)
+    p.lid.style = "sliding"                                      # a smaller lid, between the walls
+    m.u, m.v = mounts.clamp_mount(p, m, m.u, m.v)
+    m.length = 1.0
+    issue = next(i for i in validation.check(p) if i.mount_id and i.level == validation.ERROR)
+    assert "walls beside the sliding lid" in issue.message
+    m.length = issue.fix_values["length"]
+    assert not validation.has_errors(validation.check(p))
+
+
+def test_boards_without_screw_holes_can_stand_on_the_lid():
+    p = posts_lid_box(style=SCREWED_LID)
+    p.mounts = [mounts.new_mount(p, "esp32-s3", LID_TOP)]
+    issues = validation.check(p)
+    assert not validation.has_errors(issues) and "corner guides hold it" in messages(issues)
+    assert geometry.piece_count(geometry.build_lid(p)) == 1
+
+
+def test_fan_on_top_of_the_lid_blows_through_it():
+    p = posts_lid_box(style=SCREWED_LID)
+    fan = mounts.new_mount(p, "fan40", LID_TOP)
+    p.mounts = [fan]
+    lid = geometry.build_lid(p)
+    top = p.outer_height + p.lid.thickness
+    assert not lid.ray_cast([fan.u, fan.v, top + 20], [fan.u, fan.v, top - 5])
+    assert "opening of 36 mm" in messages(validation.check(p))
+    fan.v = 22.0
+    assert "over the edge of the box" in messages(validation.check(p))
+
+
+def test_posts_under_a_threaded_lid():
+    p = weather_box(CYLINDER, style="threaded")
+    p.diameter = 90.0
+    m = mounts.new_mount(p, "rpi-cam", LID)
+    p.mounts = [m]
+    issues = validation.check(p)
+    assert not validation.has_errors(issues) and "turns with the lid" in messages(issues)
+    parts = geometry.build_parts(p)
+    assert geometry.piece_count(parts.lid) == 1 and not parts.lid_upright
+    m.u = 25.0
+    issue = next(i for i in validation.check(p) if i.mount_id and i.level == validation.ERROR)
+    assert "container's neck" in issue.message and issue.fix is not None
+    # Turning with the lid, it sweeps over what stands beside it on the floor.
+    m.u, m.length = 15.0, 40.0
+    post = mounts.new_mount(p, "single")
+    post.u, post.length = -20.0, 60.0
+    p.mounts = [m, post]
+    assert "would run into" in messages(validation.check(p))
+
+
+def test_picking_posts_on_top_of_the_lid():
+    p = posts_lid_box()
+    m = mounts.new_mount(p, "pico", LID_TOP)
+    p.mounts = [m]
+    z = mounts.post_end(p, m) + 9.0                              # the lid is drawn 9 mm higher
+    hit = picking.mount_plane_hit(p, m, (5.0, 0.0, 200.0), (0.0, 0.0, -1.0), 9.0)
+    assert hit == pytest.approx((200.0 - z, 5.0, 0.0))
+    assert picking.mount_under_ray(p, (5.0, 0.0, 200.0), (0.0, 0.0, -1.0), None, 9.0) is m
+    assert picking.mount_under_ray(p, (5.0, 0.0, 200.0), (0.0, 0.0, -1.0), None, 9.0, False) is None
+
+
+# ---- cameras, more fans, and the kinds in the list -----------------------------------------
+
+def test_every_board_has_a_kind():
+    listed = [key for kind in mounts.KIND_LABELS for key in mounts.boards_of(kind)]
+    assert sorted(listed) == sorted(mounts.BOARDS)
+    assert "rpi-ab" in mounts.boards_of(mounts.KIND_BOARD)
+    assert "rpi-cam3" in mounts.boards_of(mounts.KIND_CAMERA)
+    assert "fan25" in mounts.boards_of(mounts.KIND_FAN)
+
+
+@pytest.mark.parametrize("key,size,apart", [
+    ("rpi-cam", (25, 24), (21, 12.5)), ("rpi-cam3", (25, 24), (21, 12.5)),
+    ("rpi-cam-ai", (25, 24), (21, 12.5)), ("rpi-cam-hq", (38, 38), (30, 30)),
+    ("rpi-cam-gs", (38, 38), (30, 30)), ("ada-ov5640", (22.86, 35.56), (17.78, 0)),
+    ("ada-picowbell-cam", (52.07, 20.32), (0, 11.43)), ("ada-memento", (63.5, 63.5), (54.61, 54.61)),
+    ("ada-mlx90640", (25.4, 17.78), (20.32, 12.7)), ("ada-amg8833", (25.4, 25.4), (20.32, 20.32))])
+def test_camera_sizes(key, size, apart):
+    board = mounts.BOARDS[key]
+    assert board.size == size
+    xs, ys = zip(*board.holes)
+    assert (max(xs) - min(xs), max(ys) - min(ys)) == pytest.approx(apart)
+    assert all(abs(x) < size[0] / 2 and abs(y) < size[1] / 2 for x, y in board.holes)
+
+
+@pytest.mark.parametrize("key", mounts.boards_of(mounts.KIND_CAMERA))
+@pytest.mark.parametrize("surface", [BOTTOM, LID, LID_TOP])
+def test_cameras_have_room_for_the_parts_underneath(key, surface):
+    p = posts_lid_box(style=SCREWED_LID)
+    m = mounts.new_mount(p, key, surface)
+    p.mounts = [m]
+    assert m.length >= mounts.BOARDS[key].underside + mounts.CABLE_ROOM
+    assert not [i for i in validation.check(p) if i.mount_id and i.level != "info"]
+    m.length = 2.0                                               # its cable socket hits the floor
+    issue = next(i for i in validation.check(p) if i.mount_id and i.level == validation.WARNING)
+    assert "parts under the board" in issue.message
+    m.length = issue.fix_values["length"]
+    assert "parts under the board" not in messages(validation.check(p))
+
+
+def test_parts_underneath_can_be_changed_and_count_when_stacking():
+    p = posts_lid_box()
+    low, high = mounts.new_mount(p, "pico"), mounts.new_mount(p, "rpi-zero")
+    low.length, high.length = 4.0, 11.0                          # 5.4 mm between the boards
+    p.mounts = [low, high]
+    assert not validation.has_errors(validation.check(p))
+    high.underside = 3.0                                         # not enough any more
+    assert "needs 8 mm of room" in messages(validation.check(p))
+    assert mounts.underside(mounts.new_mount(p, "fan40")) == 0.0
+    # Designs from before keep working as they were: nothing under their boards.
+    data = project_io.to_dict(p)
+    for raw in data["project"]["mounts"]:
+        del raw["underside"]
+    del data["project"]["lid"]["skirt_height"]
+    data["version"] = 19
+    old = project_io.from_dict(data)
+    assert [mounts.underside(m) for m in old.mounts] == [0.0, 0.0]
+
+
+@pytest.mark.parametrize("key", mounts.boards_of(mounts.KIND_FAN))
+def test_every_fan_fits_its_posts_and_opening(key):
+    p = posts_lid_box(style=SCREWED_LID)
+    p.width, p.depth, p.height = 200.0, 200.0, 90.0
+    p.mounts = [mounts.new_mount(p, key, s) for s in (BOTTOM, LID, LID_TOP)]
+    issues = validation.check(p)
+    assert not validation.has_errors(issues)
+    parts = geometry.build_parts(p)
+    assert geometry.piece_count(parts.lid) == geometry.piece_count(parts.body) == 1
+
+
+def test_a_fan_of_another_size():
+    p = posts_lid_box(style=SCREWED_LID)
+    m = mounts.new_mount(p, "custom-fan", LID)
+    m.board_width, m.spacing_x = 35.0, 29.0
+    p.mounts = [m]
+    assert mounts.board_size(m) == (35.0, 35.0)
+    xs, ys = zip(*mounts.post_positions(m))
+    assert max(xs) - min(xs) == max(ys) - min(ys) == 29.0
+    assert mounts.fan_opening(m) == 31.0
+    assert not validation.has_errors(validation.check(p))
+    m.spacing_x = 6.0
+    assert "too close together" in messages(validation.check(p))
+    m.spacing_x = 40.0
+    assert "don't fit on the fan" in messages(validation.check(p))

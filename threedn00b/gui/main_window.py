@@ -34,7 +34,9 @@ from ..model import (ALONG_U, ALONG_V, BOTTOM, BOX, CYLINDER, FIT_LABELS, FIT_PR
                      has_set_sizes, hole_limits, resized_sizes,
                      CUT_THROUGH, ENGRAVED, LABEL_DEPTH_RANGE, LABEL_SIZE_RANGE, RAISED, Label,
                      clamp_label, NOTCH, WALL_SURFACES, fix_notches, notch_v, INSERTS,
-                     FIXING_SCREWS, keyhole_max_spacing, keyhole_spacing)
+                     FIXING_SCREWS, keyhole_max_spacing, keyhole_spacing, LID_TOP, SKIRT_RANGE,
+                     WEATHER, has_weather_lid, lid_is_flat_below, lid_overhang,
+                     lid_prints_upright, lid_top_area)
 from . import theme
 from .autosave import Autosave, Backup
 from .viewer import Viewer
@@ -75,6 +77,8 @@ CUSTOM_HOLE_LABELS = {
                 ("Centre to centre, left to right, measured on your board",
                  "0 if the holes are in a straight line; otherwise how far apart they are "
                  "front to back (negative flips the diagonal)")),
+    "custom-fan": (("Holes apart", "Holes apart"),
+                   ("From the middle of one screw hole to the middle of the next, along a side",) * 2),
     "custom1": (("Hole from middle (width)", "Hole from middle (depth)"),
                 ("How far the hole is from the middle of the board, left (-) or right (+)",
                  "How far the hole is from the middle of the board, front (-) or back (+)")),
@@ -83,6 +87,9 @@ LID_STYLE_HINTS = {
     PUSH_ON: "A flat top with a lip that slides into the box and holds by friction.",
     SNAP: "Like the push-on lid, with small ridges on its lip that click into grooves "
           "inside the walls.",
+    WEATHER: "For damp or outdoor places. The lid is wider than the box: its edge reaches down "
+             "the outside of the walls and clicks on there, and a lip goes down the inside. The "
+             "gap points down, so rain and splashes run off past it.",
     SLIDING: "A flat panel that slides into grooves at the top of the walls, from the side you "
              "choose. Only for boxes.",
     SCREWED: "A flat lid held by a screw in each corner. The box gets a column in each corner "
@@ -106,7 +113,7 @@ NOTCH_HINTS = {   # in a wall (False) or in a divider (True)
 }
 # The steps in the rail: (icon, label, tooltip). Same order as the TAB_* pages.
 STEPS = (("shape", "Shape", "Shape and size"), ("holes", "Holes", "Holes, openings and vents"),
-         ("posts", "Posts", "Screw posts for circuit boards"), ("lid", "Lid", "The lid"),
+         ("posts", "Posts", "Screw posts for circuit boards, cameras and fans"), ("lid", "Lid", "The lid"),
          ("text", "Text", "Text on the outside: names and labels"),
          ("check", "Export", "Check the design and export it for printing"))
 LABEL_STYLE_TEXTS = {RAISED: "Raised (stands out)", ENGRAVED: "Engraved (cut in)",
@@ -993,32 +1000,40 @@ class MainWindow(QMainWindow):
         return widget
 
     def _build_posts_tab(self):
-        widget, layout = page("Screw posts", "Posts hold a circuit board or a fan, on the floor or "
-                                             "under the lid.")
-        box, lay = card("Add a board")
+        widget, layout = page("Screw posts", "Posts hold a circuit board, a camera or a fan: in the "
+                                             "box, or under or on top of the lid.")
+        box, lay = card("Add posts")
         self.add_posts_card = box
-        lay.addWidget(hint("Pick a board to add all its posts at once, in the right pattern. "
+        lay.addWidget(hint("Pick what you want to screw on to add all its posts at once, in the right "
+                           "pattern. "
                            "Drag the green outline in the 3D view to move them together. "
                            "Boards may overlap if one sits higher, on taller posts."))
-        row = QHBoxLayout()
+        self.board_kind = QComboBox()
+        for key, text in mounts.KIND_LABELS.items():
+            self.board_kind.addItem(text, key)
+        self.board_kind.setToolTip("What you want to mount; the list below shows only those")
+        self.board_kind.currentIndexChanged.connect(lambda _: self._fill_board_combo())
+        rows = QFormLayout()
+        rows.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        rows.addRow("Kind", self.board_kind)
         self.board_combo = QComboBox()
-        for key, board in mounts.BOARDS.items():
-            self.board_combo.addItem(board.name, key)
-        self.board_combo.setCurrentIndex(self.board_combo.findData("rpi-ab"))
+        # Long names must not push the panel wider; the open list shows them in full.
+        self.board_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.board_combo.setMinimumContentsLength(16)
+        self._fill_board_combo()
         self.add_posts_button = icon_button("Add", "plus", "primary")
         # A lambda, because clicked() would otherwise pass its 'checked' flag.
         self.add_posts_button.clicked.connect(
             lambda: self.add_mount(self.board_combo.currentData(), self.mount_where.currentData()))
-        row.addWidget(self.board_combo, 1)
-        row.addWidget(self.add_posts_button)
-        lay.addLayout(row)
+        rows.addRow(self.board_combo)            # the whole width: the names are long
         self.mount_where = self._mount_surface_combo()
-        self.mount_where.setToolTip("Where the new posts go: standing on the floor, or hanging "
-                                    "under the lid (for a board or a fan on the inside of the lid)")
-        where_row = QHBoxLayout()
-        where_row.addWidget(QLabel("Put it"))
-        where_row.addWidget(self.mount_where, 1)
-        lay.addLayout(where_row)
+        self.mount_where.setToolTip("Where the new posts go: standing on the floor of the box, "
+                                    "hanging under the lid (inside), or standing on top of the lid "
+                                    "(outside)")
+        rows.addRow("Put it", self.mount_where)
+        lay.addLayout(rows)
+        lay.addWidget(self.add_posts_button)
         self.mount_list = QListWidget()
         self.mount_list.setMaximumHeight(120)
         self.mount_list.currentRowChanged.connect(self._on_mount_row_changed)
@@ -1031,7 +1046,7 @@ class MainWindow(QMainWindow):
         self.mount_box = QWidget()
         form = self.mount_form = form_layout(self.mount_box)
         self.mount_surface = self._mount_surface_combo()
-        self.mount_surface.setToolTip("On the floor, or hanging under the lid")
+        self.mount_surface.setToolTip("On the floor, hanging under the lid, or on top of the lid")
         self.mount_surface.activated.connect(
             lambda _: self._move_mount_to(self.mount_surface.currentData()))
         form.addRow("Where", self.mount_surface)
@@ -1052,12 +1067,14 @@ class MainWindow(QMainWindow):
         self.post_length.setToolTip("How high the posts stand above the floor")
         self.post_length.valueChanged.connect(lambda v: self._edit_mount("Change post length", "length", v))
         form.addRow("Post length", self.post_length)
+        self.underside = spin(0.0, 60.0, step=0.5)
+        self.underside.setToolTip("Height of the tallest part on the side that faces the posts: a "
+                                  "camera's cable socket, pins, or a lens. The posts must be longer.")
+        self.underside.valueChanged.connect(
+            lambda v: self._edit_mount("Change parts underneath", "underside", v))
+        form.addRow("Parts underneath", self.underside)
         self.parts_height = spin(0.0, 60.0, step=0.5)
-        self.parts_height.setToolTip("Height of the tallest part on top of the board (sockets, pin "
-                                     "headers). Another board can sit above it if there is this "
-                                     "much room plus 1 mm.")
-        self.parts_height.valueChanged.connect(
-            lambda v: self._edit_mount("Change parts height", "parts_height", v))
+        self.parts_height.valueChanged.connect(self._set_parts_height)
         form.addRow("Parts on top", self.parts_height)
         self.board_w = spin(5.0, 300.0)
         self.board_d = spin(5.0, 300.0)
@@ -1168,6 +1185,13 @@ class MainWindow(QMainWindow):
             lambda v: self.edit("Change lip depth", lambda p: setattr(p.lid, "lip_height", v),
                                 merge="lip"))
         form.addRow("Lip depth", self.lip_height)
+        self.skirt_height = spin(*SKIRT_RANGE, step=0.5)
+        self.skirt_height.setToolTip("How far the lid's edge reaches down the outside of the walls. "
+                                     "Deeper keeps more rain out.")
+        self.skirt_height.valueChanged.connect(
+            lambda v: self.edit("Change skirt depth", lambda p: setattr(p.lid, "skirt_height", v),
+                                merge="skirt"))
+        form.addRow("Skirt depth", self.skirt_height)
         self.lid_opening = QComboBox()
         for key, text in OPENING_LABELS.items():
             self.lid_opening.addItem(text, key)
@@ -1576,7 +1600,8 @@ class MainWindow(QMainWindow):
         self.lid_form.setRowVisible(self.gap_spin, style not in (SCREWED, MAGNETS))
         self.gap_spin.setToolTip("Extra room between the threads" if style == THREADED else
                                  "Space between the lid and the walls, on each side")
-        self.lid_form.setRowVisible(self.lip_height, style in (PUSH_ON, SNAP))
+        self.lid_form.setRowVisible(self.lip_height, style in (PUSH_ON, SNAP, WEATHER))
+        self.lid_form.setRowVisible(self.skirt_height, style == WEATHER)
         self.lid_form.setRowVisible(self.lid_opening, style in (PUSH_ON, SNAP, MAGNETS))
         set_quietly(self.lid_opening, p.lid.opening)
         self.lid_form.setRowVisible(self.opening_side,
@@ -1587,11 +1612,17 @@ class MainWindow(QMainWindow):
         side = SIDE_LABELS[p.lid.slide_from].lower()
         self.lid_style_hint.setText(LID_STYLE_HINTS[style])
         upside_down = "\n\nThe lid is exported upside down, which is the best way to print it."
+        if lid_prints_upright(p):
+            upside_down = "\n\nThe lid is exported the right way up, because posts stand on it."
+            if not lid_is_flat_below(p):
+                upside_down += " Turn on supports for it in your slicer."
         fit_tip = ("Normal fits most printers. If your lid ends up too tight, choose Loose and "
                    "print just the lid again; if it's too loose, choose Tight.")
         self.lid_tip.setText({
             PUSH_ON: fit_tip + upside_down,
             SNAP: fit_tip + " A looser fit also makes the click softer." + upside_down,
+            WEATHER: fit_tip + " The fit is measured outside the walls. To open the lid, push its "
+                     "lower edge up with your thumbs." + upside_down,
             SLIDING: fit_tip + f"\n\nThe lid is printed flat. Slide it in from the {side}.",
             SCREWED: "Screws cut their own thread into the plastic. Tighten them gently, just "
                      "until the lid is snug." + upside_down,
@@ -1607,6 +1638,7 @@ class MainWindow(QMainWindow):
         self.gap_spin.setEnabled(p.lid.fit == "custom")
         set_quietly(self.lid_thickness, p.lid.thickness)
         set_quietly(self.lip_height, p.lid.lip_height)
+        set_quietly(self.skirt_height, p.lid.skirt_height)
         self.refresh_holes()
         self.refresh_mounts()
         self.refresh_labels()
@@ -1820,7 +1852,12 @@ class MainWindow(QMainWindow):
             outer = f"⌀ {p.outer_diameter:g} × {p.outer_height:g} mm"
             inner = f"⌀ {p.outer_diameter - 2 * p.wall:g} × {p.inner_height:g} mm"
         rows = [("Outside", outer), ("Inside space", inner)]
-        if p.lid.enabled:
+        if has_weather_lid(p):                      # it's wider than the box
+            wider = 2 * lid_overhang(p)
+            size = (f"{p.outer_width + wider:g} × {p.outer_depth + wider:g}" if p.shape == BOX
+                    else f"⌀ {p.outer_diameter + wider:g}")
+            rows.append(("With the lid on", f"{size} × {p.closed_height:g} mm"))
+        elif p.lid.enabled:
             rows.append(("Height with lid on", f"{p.closed_height:g} mm"))
         self.size_summary.setText(summary_table(rows))
 
@@ -1939,10 +1976,12 @@ class MainWindow(QMainWindow):
         for i, m in enumerate(p.mounts):
             count = len(mounts.post_positions(m))
             what = f"{count} supports" if mounts.has_guides(m) else f"{m.screw} × {count}"
-            if mounts.on_lid(m):
-                what += " · under the lid"
-            self.mount_list.addItem(QListWidgetItem(
-                self._list_icon("posts", mount_id=m.id), f"Posts {i + 1} · {mounts.label(m)} · {what}"))
+            if mounts.with_lid(m):
+                what += " · on top of the lid" if mounts.on_top(m) else " · under the lid"
+            item = QListWidgetItem(self._list_icon("posts", mount_id=m.id),
+                                   f"Posts {i + 1} · {mounts.BOARDS[m.board].short} · {what}")
+            item.setToolTip(mounts.label(m))
+            self.mount_list.addItem(item)
             if m.id == self.selected_mount_id:
                 current = i
         self.mount_list.setCurrentRow(current)
@@ -1960,7 +1999,8 @@ class MainWindow(QMainWindow):
                 self.mount_form.setRowVisible(widget, False)
             return
         set_quietly(self.mount_surface, m.surface)
-        lid = mounts.on_lid(m)
+        lid, on_top, fan = mounts.on_lid(m), mounts.on_top(m), mounts.is_fan(m)
+        ground = "lid" if on_top else "floor"
         set_quietly(self.screw_combo, m.screw)
         set_quietly(self.mount_inserts, m.inserts)
         self.mount_inserts.setEnabled(m.screw in INSERTS or m.inserts)
@@ -1969,36 +2009,48 @@ class MainWindow(QMainWindow):
         self.mount_form.setRowVisible(self.mount_inserts, not guided)
         self.mount_form.labelForField(self.post_length).setText(
             "Support height" if guided else "Post length")
-        self.post_length.setToolTip("How high the supports hold the board above the floor"
+        self.post_length.setToolTip(f"How high the supports hold the board above the {ground}"
                                     if guided else "How far the posts reach down from the lid"
-                                    if lid else "How high the posts stand above the floor")
+                                    if lid else f"How high the posts stand above the {ground}")
         is_custom = mounts.is_custom(m)
         labels, tips = CUSTOM_HOLE_LABELS.get(m.board, CUSTOM_HOLE_LABELS["custom"])
         for widget, text, tip in zip((self.spacing_x, self.spacing_y), labels, tips):
             self.mount_form.labelForField(widget).setText(text)
             widget.setToolTip(tip)
-        self.mount_form.setRowVisible(self.parts_height, mounts.board_size(m) is not None)
-        for widget, value in ((self.post_length, m.length), (self.parts_height, mounts.parts_height(m)),
+        has_board = mounts.board_size(m) is not None
+        self.mount_form.setRowVisible(self.parts_height, has_board)
+        self.mount_form.setRowVisible(self.underside, has_board and not fan)
+        self.mount_form.labelForField(self.parts_height).setText(
+            "Fan thickness" if fan else "Parts on top")
+        self.parts_height.setToolTip(
+            "How thick your fan is, from front to back. The screws go through its whole frame." if fan
+            else "Height of the tallest part on top of the board (sockets, pin headers). Another "
+                 "board can sit above it if there is this much room plus 1 mm.")
+        self.mount_form.labelForField(self.board_w).setText("Fan width" if fan else "Board width")
+        for widget, value in ((self.post_length, m.length), (self.underside, mounts.underside(m)),
+                              (self.parts_height, mounts.thickness(m) if fan else mounts.parts_height(m)),
                               (self.board_w, m.board_width),
                               (self.board_d, m.board_depth), (self.spacing_x, m.spacing_x),
                               (self.spacing_y, m.spacing_y)):
             set_quietly(widget, value)
         for widget in (self.board_w, self.board_d, self.spacing_x, self.spacing_y):
-            self.mount_form.setRowVisible(widget, is_custom)
-        for widget, value in ((self.mount_u, m.u), (self.mount_v, m.v)):
+            self.mount_form.setRowVisible(
+                widget, is_custom and not (fan and widget in (self.board_d, self.spacing_y)))
+        area = lid_top_area(p) if on_top else (p.inner_width / 2, p.inner_depth / 2)
+        for widget, value, half in ((self.mount_u, m.u, area[0]), (self.mount_v, m.v, area[1])):
             widget.blockSignals(True)
-            widget.setRange(-p.inner_width / 2 if widget is self.mount_u else -p.inner_depth / 2,
-                            p.inner_width / 2 if widget is self.mount_u else p.inner_depth / 2)
+            widget.setRange(-half, half)
             widget.setRange(min(widget.minimum(), value), max(widget.maximum(), value))
             widget.blockSignals(False)
             set_quietly(widget, value)
         if guided:
             info = (f"This board has no screw holes. It rests on {len(mounts.post_positions(m))} "
-                    "supports, and a guide at each corner stops it sliding; the lid keeps it in. "
+                    "supports, and a guide at each corner stops it sliding"
+                    f"{'' if on_top else '; the lid keeps it in'}. "
                     "The green outline shows where it goes (it isn't printed).")
         else:
             info = f"Use {m.screw} screws up to {mounts.max_screw_length(m):g} mm long."
-        what = "fan" if mounts.BOARDS[m.board].fan else "board"
+        what = "fan" if fan else "camera" if mounts.BOARDS[m.board].kind == mounts.KIND_CAMERA else "board"
         if mounts.board_size(m) and not guided and lid:
             info += (f" The {what} hangs under the lid, screwed to the ends of the posts; the "
                      "green outline shows where it goes (it isn't printed). The posts are printed "
@@ -2006,8 +2058,12 @@ class MainWindow(QMainWindow):
         elif mounts.board_size(m) and not guided:
             info += (f" The {what} rests on top of the posts; the green outline shows where it "
                      "goes (it isn't printed).")
-        if mounts.BOARDS[m.board].fan:
-            info += (f" The {'lid' if lid else 'floor'} gets a round opening of "
+        if on_top:
+            info += " The posts are printed with the lid."
+        if mounts.BOARDS[m.board].note:
+            info += "\n\n" + mounts.BOARDS[m.board].note
+        if fan:
+            info += (f" The {'lid' if lid or on_top else 'floor'} gets a round opening of "
                      f"{mounts.fan_opening(m):g} mm for it to blow through.")
         if mounts.board_size(m) and not mounts.BOARDS[m.board].fan:
             info += (f" Another board can {'hang below' if lid else 'sit above'} this one if "
@@ -2445,13 +2501,38 @@ class MainWindow(QMainWindow):
     def _mount_surface_combo() -> QComboBox:
         combo = QComboBox()
         combo.addItem("On the floor", BOTTOM)
-        combo.addItem("Under the lid", LID)
+        combo.addItem("Under the lid (inside)", LID)
+        combo.addItem("On top of the lid (outside)", LID_TOP)
         return combo
+
+    def _fill_board_combo(self):
+        """List the boards of the chosen kind."""
+        self.board_combo.clear()
+        for key in mounts.boards_of(self.board_kind.currentData()):
+            self.board_combo.addItem(mounts.BOARDS[key].name, key)
+        # The open list is as wide as its longest name needs.
+        self.board_combo.view().setMinimumWidth(self.board_combo.view().sizeHintForColumn(0) + 24)
+
+    def choose_board(self, board: str):
+        """Show a board in the "Add posts" lists, ready to add."""
+        self.board_kind.setCurrentIndex(self.board_kind.findData(mounts.BOARDS[board].kind))
+        self.board_combo.setCurrentIndex(self.board_combo.findData(board))
+
+    def _set_parts_height(self, value: float):
+        """The "Parts on top" field; for a fan it's the fan's whole thickness."""
+        m = self.project.mount(self.selected_mount_id) if self.selected_mount_id else None
+        if m is None:
+            return
+        if mounts.is_fan(m):
+            self._edit_mount("Change fan thickness", "parts_height",
+                             max(0.0, round(value - mounts.BOARD_THICKNESS, 3)))
+        else:
+            self._edit_mount("Change parts height", "parts_height", value)
 
     def add_mount(self, board: str, surface: str = BOTTOM):
         p = self.project
-        lid_off = surface == LID and not p.lid.enabled
-        if lid_off:                                     # posts under the lid need a lid
+        lid_off = surface in (LID, LID_TOP) and not p.lid.enabled
+        if lid_off:                                     # posts on the lid need a lid
             trial = copy.deepcopy(p)
             trial.lid.enabled = True
             m = mounts.new_mount(trial, board, surface)
@@ -2461,19 +2542,19 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"The {mounts.label(m)} doesn't fit in this box. "
                                          "It's added anyway so you can see why.", 6000)
         elif lid_off:
-            self.statusBar().showMessage("Posts under the lid need a lid, so the lid is turned on.",
-                                         6000)
+            self.statusBar().showMessage("These posts go on the lid, so the lid is turned on.", 6000)
 
         def add(proj):
             if lid_off:
                 proj.lid.enabled = True
             proj.mounts.append(copy.deepcopy(m))
-        self.edit("Add posts under the lid" if surface == LID else "Add posts", add)
+        self.edit({LID: "Add posts under the lid", LID_TOP: "Add posts on top of the lid"}
+                  .get(surface, "Add posts"), add)
         self.tabs.setCurrentIndex(TAB_POSTS)
         self.select_mount(m.id)
 
     def _move_mount_to(self, surface: str):
-        """Move the selected set between the floor and the underside of the lid."""
+        """Move the selected set to the floor, or to the underside or the top of the lid."""
         mount_id = self.selected_mount_id
         if mount_id is None or surface is None:
             return
@@ -2486,8 +2567,8 @@ class MainWindow(QMainWindow):
             pos = mounts.clamp_mount(p, m, m.u, m.v)
             if pos:
                 m.u, m.v = pos
-        self.edit("Move posts under the lid" if surface == LID else "Move posts to the floor",
-                  change)
+        self.edit({LID: "Move posts under the lid", LID_TOP: "Move posts on top of the lid"}
+                  .get(surface, "Move posts to the floor"), change)
 
     def remove_selected_mount(self):
         mount_id = self.selected_mount_id
@@ -2639,7 +2720,7 @@ class MainWindow(QMainWindow):
         if pos is None:
             return
         if abs(pos[0] - u) > 0.05 or abs(pos[1] - v) > 0.05:
-            notes = ["kept away from the walls"]
+            notes = ["kept on the lid" if mounts.on_top(m) else "kept away from the walls"]
         mount_id = m.id
         self.edit("Move posts", lambda p: _set_position(p.mount(mount_id), pos), merge=drag["key"])
         name = validation.mount_name(self.project, self.project.mount(mount_id))
@@ -2723,6 +2804,15 @@ class MainWindow(QMainWindow):
             self.edit(issue.fix_label or "Fix text", change_label)
             self.statusBar().showMessage("Changed. Press Ctrl+Z to undo.", 5000)
             return
+        if issue and issue.mount_id and issue.fix_values:
+            changes, posts_id = dict(issue.fix_values), issue.mount_id
+
+            def change_posts(p):
+                for attr, value in changes.items():
+                    setattr(p.mount(posts_id), attr, value)
+            self.edit(issue.fix_label or "Fix posts", change_posts)
+            self.statusBar().showMessage("Changed. Press Ctrl+Z to undo.", 5000)
+            return
         if issue and issue.fix_values:
             values = dict(issue.fix_values)
 
@@ -2757,13 +2847,25 @@ class MainWindow(QMainWindow):
     def _confirm_discard(self) -> bool:
         if self.undo_stack.isClean():
             return True
-        answer = QMessageBox.question(
-            self, APP_NAME, "Save your changes first?",
-            QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard
-            | QMessageBox.StandardButton.Cancel)
-        if answer == QMessageBox.StandardButton.Save:
+        box, save, discard = self._save_question()
+        box.exec()
+        answer = box.clickedButton()
+        box.deleteLater()
+        if answer is save:
             return self.save_project()
-        return answer == QMessageBox.StandardButton.Discard
+        return answer is discard
+
+    def _save_question(self) -> tuple[QMessageBox, QPushButton, QPushButton]:
+        """The question before unsaved changes would be lost, and its Save and Don't save
+        buttons. They have our own words, as desktops word the standard ones differently."""
+        box = QMessageBox(QMessageBox.Icon.Question, APP_NAME, "Save your changes first?",
+                          parent=self)
+        save = box.addButton("Save", QMessageBox.ButtonRole.AcceptRole)
+        discard = box.addButton("Don't save", QMessageBox.ButtonRole.DestructiveRole)
+        cancel = box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(save)
+        box.setEscapeButton(cancel)
+        return box, save, discard
 
     def new_project(self, template: str = BOX):
         if not self._confirm_discard():

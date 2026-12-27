@@ -8,7 +8,7 @@ Software for people getting into 3D printing and want to start with something ea
 sizes in millimetres, add holes and a lid, and export files your slicer can
 print. No sketches, no constraints, no feature trees.
 
-## What it can do (version 0.33.0)
+## What it can do (version 0.34.0)
 
 - **Templates** to start from, already sized to fit. Pick one under **What are you making?**
   in the Shape step, then change anything you like; Undo takes you back.
@@ -74,14 +74,23 @@ print. No sketches, no constraints, no feature trees.
   and/or **keyhole slots** in the back to hang it on two screws in a wall. Pick the
   screw size; the keyholes go as far apart as fits, or as far apart as the screws
   already in your wall. The checks tell you how far apart to put the screws.
-- **Screw posts for circuit boards and fans**: pick a board (Raspberry Pi Zero / Zero 2 W,
-  3 / 4 / 5, 3 A+, Pico / Pico 2, Arduino Uno R3 / R4, Mega 2560 / Giga R1, Nano,
-  ESP32-S3-DevKitC-1, a 30 to 80 mm fan, or your own board with 1, 2 or 4 holes) and all
-  its posts appear in the right pattern, **on the floor or under the lid**. Posts under
-  the lid hang from its underside and are printed with it, for a board or a fan on the
-  inside of the lid; the checks make sure it clears the lid's lip, the corner columns,
-  and whatever is on the floor below. A fan gets a round opening to blow through, in the
-  floor or the lid it is on. A board with no screw holes (the ESP32-S3-DevKitC-1)
+- **Screw posts for circuit boards, cameras and fans**: pick the kind, then what you have,
+  and all its posts appear in the right pattern, **in the box, under the lid or on top of
+  the lid**:
+  - *Circuit boards*: Raspberry Pi Zero / Zero 2 W, 3 / 4 / 5, 3 A+, Pico / Pico 2,
+    Arduino Uno R3 / R4, Mega 2560 / Giga R1, Nano, ESP32-S3-DevKitC-1.
+  - *Cameras*: Raspberry Pi Camera Module 1, 2 and 3, AI Camera, HQ Camera and Global
+    Shutter Camera; Adafruit's OV5640 camera, PiCowbell Camera, MEMENTO, and MLX90640 and
+    AMG8833 thermal cameras. Their posts are tall enough for the cable socket and other
+    parts on the back (change it under "Parts underneath").
+  - *Fans*: 17, 25, 30, 40, 50, 60, 80, 92 and 120 mm, or another size with your own hole
+    distance. A fan gets a round opening to blow through, in the floor or the lid.
+  - *Single posts*, or your own board with 1, 2 or 4 holes.
+
+  Posts on the lid are printed with it, and the checks make sure that a board under the
+  lid clears the lid's lip, the corner columns, and whatever is on the floor below.
+  A lid with posts on top is exported the right way up; that prints best with a flat lid
+  (screwed down, magnets or sliding), as other lids then need supports. A board with no screw holes (the ESP32-S3-DevKitC-1)
   rests on supports instead, with a guide at each corner that stops it sliding. Choose the screw size (M1 to M4) and how tall the
   posts are; the screw cuts its own thread into the post, or tick **Heat-set
   inserts** for brass threads you melt in with a soldering iron (M2 to M4; the
@@ -94,6 +103,10 @@ print. No sketches, no constraints, no feature trees.
   gap). It resizes itself with the box.
 - Or a **snap-on lid**: like the push-on lid, but small ridges on its lip click
   into grooves inside the walls.
+- Or a **weather lid** for damp or outdoor places: wider than the box, it reaches down the
+  outside of the walls and clicks on there, with a lip down the inside too. The gap points
+  down instead of up or sideways, so rain and splashes run off past it. (It keeps splashes
+  out; it isn't watertight.)
 - Or a **sliding lid** (boxes): a flat panel that slides in along grooves in the
   walls, from the side you choose (front, back, left or right), so the box gets
   no taller.
@@ -160,7 +173,7 @@ libraries 3Dn00b needs; nothing is downloaded while installing.
 ### Debian, Ubuntu, Linux Mint (PC): the .deb
 
 ```bash
-sudo apt install ./3dn00b_0.33.0-1_amd64.deb
+sudo apt install ./3dn00b_0.34.0-1_amd64.deb
 ```
 
 3Dn00b appears in your applications menu, `.3dn00b` project files open in it, and
@@ -170,7 +183,7 @@ it needs. To remove it: `sudo apt remove 3dn00b`.
 ### Raspberry Pi 4 and 5, other ARM computers: the arm64 .deb
 
 ```bash
-sudo apt install ./3dn00b_0.33.0-1_arm64.deb
+sudo apt install ./3dn00b_0.34.0-1_arm64.deb
 ```
 
 For Raspberry Pi OS Trixie (the current one, since late 2025), Debian 13 and Ubuntu
@@ -181,7 +194,7 @@ enough; the 3D view uses the Pi's graphics chip.
 ### Fedora (and other RPM systems): the .rpm
 
 ```bash
-sudo dnf install ./3dn00b-0.33.0-1.x86_64.rpm
+sudo dnf install ./3dn00b-0.34.0-1.x86_64.rpm
 ```
 
 For Fedora 40 or newer and openSUSE Tumbleweed (use `sudo zypper install` there).
@@ -193,8 +206,8 @@ One file that runs without installing, on most Linux systems from the last few y
 16, Arch, Manjaro…). It brings its own Python too.
 
 ```bash
-chmod +x 3Dn00b-0.33.0-x86_64.AppImage
-./3Dn00b-0.33.0-x86_64.AppImage
+chmod +x 3Dn00b-0.34.0-x86_64.AppImage
+./3Dn00b-0.34.0-x86_64.AppImage
 ```
 
 Or right-click it in your file manager, allow it to run as a program, and
@@ -278,8 +291,8 @@ bottom (or jump with Ctrl+1 to Ctrl+6):
    wall in the 3D view), then pick where it goes, how big it is and where on
    that surface it sits. Positions
    are measured from the middle of the surface, so `0` means centred.
-3. **Posts** (optional): add screw posts for a circuit board.
-4. **Lid**: switch on **Add a lid** and choose its type: push-on, snap-on,
+3. **Posts** (optional): add screw posts for a circuit board, a camera or a fan.
+4. **Lid**: switch on **Add a lid** and choose its type: push-on, snap-on, weather,
    sliding, screwed down, held by magnets or threaded.
 5. **Text** (optional): click **Add text**, type it and choose where it goes,
    raised or engraved, and how big.

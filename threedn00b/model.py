@@ -26,6 +26,9 @@ FRONT, BACK, LEFT, RIGHT, SIDE, BOTTOM, LID = (
     "front", "back", "left", "right", "side", "bottom", "lid")
 BOX_SURFACES = (FRONT, BACK, LEFT, RIGHT, BOTTOM, LID)
 CYLINDER_SURFACES = (SIDE, BOTTOM, LID)
+# Screw posts can also stand on top of the lid (holes and text use LID for both its sides).
+LID_TOP = "lid-top"
+MOUNT_SURFACES = (BOTTOM, LID, LID_TOP)
 SURFACE_LABELS = {
     FRONT: "Front wall", BACK: "Back wall", LEFT: "Left wall",
     RIGHT: "Right wall", SIDE: "Round wall", BOTTOM: "Bottom", LID: "Lid",
@@ -173,10 +176,11 @@ TAB_WIDTH, TAB_REACH = 20.0, 5.0            # lid tab: width, how far it sticks 
 NOTCH_WIDTH, NOTCH_DEPTH = 16.0, 3.0        # finger notch in the top of the front wall
 
 PUSH_ON, SNAP, SLIDING, SCREWED, THREADED = "push", "snap", "sliding", "screwed", "threaded"
-MAGNETS = "magnets"
+MAGNETS, WEATHER = "magnets", "weather"
 LID_STYLE_LABELS = {
     PUSH_ON: "Push-on (friction fit)",
     SNAP: "Snap-on (clicks into place)",
+    WEATHER: "Weather (snaps on outside)",
     SLIDING: "Sliding (boxes only)",
     SCREWED: "Screwed down",
     MAGNETS: "Held by magnets",
@@ -206,6 +210,12 @@ CAP_TOP_GAP = 0.3      # room between the neck's rim and the inside of the lid's
 SNAP_BUMP = 0.5        # how far the snap-on lid's ridges stick out from its lip
 SNAP_RIDGE = 1.2       # height of those ridges
 SLIDE_TOP = 1.2        # wall left above a sliding lid's groove
+# A weather lid is wider than the box: its skirt reaches down the outside of the walls, so
+# rain runs off below the edge. Ridges inside the skirt click into grooves in the walls.
+SKIRT_RANGE = (5.0, 60.0)
+SKIRT_RIDGE_UP = 1.0   # the ridges start this far above the skirt's lower edge
+SKIRT_RIDGE = (0.8, 0.4, 0.3)   # their gentle lower side, flat tip and steeper upper side (heights)
+SKIRT_LIP_ROOM = 0.2   # the lip inside is this much looser, so only the skirt sets the fit
 
 
 @dataclass
@@ -217,6 +227,7 @@ class Lid:
     custom_gap: float = 0.25       # used when fit == "custom"
     thickness: float = 2.0         # thickness of the flat top
     lip_height: float = 5.0        # how far the lip reaches down into the box
+    skirt_height: float = 10.0     # weather lids: how far the skirt reaches down outside
     opening: str = "none"          # push-on and snap-on lids: key of OPENING_LABELS
     opening_side: str = FRONT      # where the tab and notch are: FRONT, BACK, LEFT or RIGHT
     slide_from: str = FRONT        # sliding lids: the side the lid slides in from
@@ -284,7 +295,11 @@ class Mount:
     # this much room plus a little air. Negative = the board's usual value.
     parts_height: float = -1.0
     inserts: bool = False          # heat-set inserts in the posts instead of plain holes
-    surface: str = BOTTOM          # BOTTOM: posts stand on the floor; LID: they hang under the lid
+    # BOTTOM: posts stand on the floor; LID: they hang under the lid; LID_TOP: they stand on it.
+    surface: str = BOTTOM
+    # Height of the tallest part on the side of the board that faces the posts (a camera's
+    # cable socket, for example); the posts must be longer. Negative = the board's usual value.
+    underside: float = -1.0
 
 
 # Text on the outside of a surface: standing out (raised), cut in (engraved), or cut
@@ -526,13 +541,52 @@ def floor_inset(project: Project, height: float) -> float:
 
 
 def has_lip(project: Project) -> bool:
-    """Push-on and snap-on lids have a lip that reaches down inside the walls."""
-    return project.lid.enabled and project.lid.style in (PUSH_ON, SNAP)
+    """Push-on, snap-on and weather lids have a lip that reaches down inside the walls."""
+    return project.lid.enabled and project.lid.style in (PUSH_ON, SNAP, WEATHER)
+
+
+def has_weather_lid(project: Project) -> bool:
+    """A lid with a skirt down the outside of the walls (and a lip inside them)."""
+    return project.lid.enabled and project.lid.style == WEATHER
+
+
+def skirt_wall(project: Project) -> float:
+    """How thick a weather lid's skirt is: sturdy, but still a little springy."""
+    return max(1.6, min(project.wall, 2.4))
+
+
+def lid_overhang(project: Project) -> float:
+    """How far the lid sticks out past the outside of the walls, all round."""
+    return project.lid.gap + skirt_wall(project) if has_weather_lid(project) else 0.0
+
+
+def lid_reach(project: Project) -> float:
+    """How far down the lid covers the walls, inside (its lip) or outside (its skirt)."""
+    if has_weather_lid(project):
+        return max(project.lid.lip_height, project.lid.skirt_height)
+    return project.lid.lip_height if has_lip(project) else 0.0
+
+
+def skirt_ridge_z(project: Project) -> tuple[float, float, float, float]:
+    """Heights of a weather lid's snap ridges (lid on): where they start, the lower and
+    upper end of their tip, and where they stop."""
+    z = project.outer_height - project.lid.skirt_height + SKIRT_RIDGE_UP
+    out = [z]
+    for step in SKIRT_RIDGE:
+        out.append(out[-1] + step)
+    return tuple(out)
+
+
+def skirt_groove_depth(project: Project) -> float:
+    """How deep the grooves for those ridges are cut into the outside of the walls."""
+    return max(0.0, SNAP_BUMP - project.lid.gap + 0.15)
 
 
 def has_easy_opening(project: Project) -> bool:
-    """Lids that can have a tab and a finger notch: those that sit on the walls and lift off."""
-    return has_lip(project) or has_magnet_lid(project)
+    """Lids that can have a tab and a finger notch: those that sit on the walls and lift
+    off. (A weather lid has neither: a notch would let the rain in, and its edge is easy
+    to push up.)"""
+    return (has_lip(project) and not has_weather_lid(project)) or has_magnet_lid(project)
 
 
 def has_lid_tab(project: Project) -> bool:
@@ -626,6 +680,11 @@ def lid_top_z(project: Project) -> float:
     return project.outer_height + project.lid.thickness
 
 
+def lid_underside_z(project: Project) -> float:
+    """Height of the underside of the lid's flat top when it is on."""
+    return lid_top_z(project) - project.lid.thickness
+
+
 def lid_ceiling(project: Project) -> float:
     """Highest point things inside the box may reach without touching the lid."""
     if has_sliding_lid(project):
@@ -640,7 +699,7 @@ def lid_ceiling(project: Project) -> float:
 def wall_top_free(project: Project) -> float:
     """Highest point on the walls that holes may reach (below lips and grooves)."""
     if has_lip(project):
-        return project.outer_height - project.lid.lip_height
+        return project.outer_height - lid_reach(project)
     if has_sliding_lid(project):
         return slide_groove(project)[0]
     if has_threaded_lid(project):
@@ -724,7 +783,7 @@ def wall_corner_zone(project: Project, surface: str) -> float:
 
 def lip_outer_offset(project: Project) -> float:
     """Inward offset from the box's inner wall to the outside of the lid lip."""
-    return project.lid.gap
+    return project.lid.gap + (SKIRT_LIP_ROOM if has_weather_lid(project) else 0.0)
 
 
 def lip_wall(project: Project) -> float:
@@ -933,7 +992,12 @@ def flat_clearance(project: Project, surface: str, u: float, v: float) -> float:
     both boxes with rounded corners and round containers.
     """
     hw, hd = _flat_half_extents(project, surface)
-    rad = min(_flat_corner_radius(project, surface), hw, hd)
+    return _area_clearance(hw, hd, _flat_corner_radius(project, surface), u, v)
+
+
+def _area_clearance(hw: float, hd: float, rad: float, u: float, v: float) -> float:
+    """Distance from a point to the edge of a rounded rectangle (positive = inside)."""
+    rad = min(rad, hw, hd)
     qx = abs(u) - (hw - rad)
     qy = abs(v) - (hd - rad)
     outside = math.hypot(max(qx, 0.0), max(qy, 0.0))
@@ -975,6 +1039,38 @@ def hole_edge_clearance(project: Project, hole: Hole) -> float:
         half = span / 2 - wall_corner_zone(project, hole.surface)
         clear = min(clear, half - abs(hole.u) - hu)
     return clear
+
+
+def lid_top_area(project: Project) -> tuple[float, float, float]:
+    """The lid's top as (half width, half depth, corner radius): where posts can stand."""
+    if has_sliding_lid(project):                # between the walls, or it couldn't slide
+        inset = project.wall + max(0.3, project.lid.gap)
+        rad = max(0.0, project.inner_corner_radius - max(0.3, project.lid.gap))
+        return project.outer_width / 2 - inset, project.outer_depth / 2 - inset, rad
+    grow = lid_overhang(project)
+    if project.shape == CYLINDER:
+        r = project.outer_diameter / 2 + grow
+        return r, r, r
+    return (project.outer_width / 2 + grow, project.outer_depth / 2 + grow,
+            project.outer_corner_radius + grow)
+
+
+def lid_top_clearance(project: Project, u: float, v: float) -> float:
+    """Distance from a point on top of the lid to the lid's edge (negative = off the lid)."""
+    return _area_clearance(*lid_top_area(project), u, v)
+
+
+def lid_prints_upright(project: Project) -> bool:
+    """A lid is printed upside down, with its flat top on the plate - but not with posts
+    standing on it."""
+    return project.lid.enabled and any(m.surface == LID_TOP and m.length > 0
+                                       for m in project.mounts)
+
+
+def lid_is_flat_below(project: Project) -> bool:
+    """Is the lid a flat plate, so that it can be printed the right way up as well?"""
+    return (has_corner_columns(project) or has_sliding_lid(project)) \
+        and not any(m.surface == LID for m in project.mounts)
 
 
 def surface_offset_mm(project: Project, surface: str, du: float, dv: float) -> tuple[float, float]:

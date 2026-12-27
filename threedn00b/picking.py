@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 
 from .model import (BACK, BOTTOM, BOX, FRONT, LEFT, LID, RIGHT, SIDE, Hole,
-                    Project, divider_positions, divider_surfaces, extent_limits, has_dividers,
+                    Project, divider_positions, divider_surfaces, extent_limits, has_dividers, has_weather_lid,
                     hole_surfaces, point_near_opening, surface_frame, surface_offset_mm,
                     wall_limits)
 
@@ -24,6 +24,8 @@ def surface_at(project: Project, point, normal, part: str):
     x, y, z = point
     h = project.outer_height
     if part == "lid":
+        if has_weather_lid(project) and abs(normal[2]) < 0.7:
+            return None       # the side of its skirt
         return LID, x, y
     if abs(normal[2]) > 0.7:
         if z <= project.bottom + 0.05:
@@ -271,9 +273,9 @@ def snap_drag(project: Project, hole: Hole, u: float, v: float):
 
 def mount_plane_hit(project: Project, mount, origin, direction, lid_offset: float = 0.0):
     """Where a ray meets the plane of a set's post ends: (distance, x, y) or None.
-    Posts under the lid are shown with the lid, `lid_offset` higher."""
-    from .mounts import on_lid, post_end
-    z = post_end(project, mount) + (lid_offset if on_lid(mount) else 0.0)
+    Posts under or on the lid are shown with the lid, `lid_offset` higher."""
+    from .mounts import post_end, with_lid
+    z = post_end(project, mount) + (lid_offset if with_lid(mount) else 0.0)
     if abs(direction[2]) < 1e-9:
         return None
     t = (z - origin[2]) / direction[2]
@@ -288,7 +290,7 @@ def mount_under_ray(project: Project, origin, direction, mesh_distance: float | 
     from . import mounts
     best, best_t = None, None
     for m in project.mounts:
-        if mounts.on_lid(m) and not lid_visible:
+        if mounts.with_lid(m) and not lid_visible:
             continue
         hit = mount_plane_hit(project, m, origin, direction, lid_offset)
         if hit is None:

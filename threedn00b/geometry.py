@@ -7,7 +7,7 @@ operation, which is exactly what a slicer needs from an STL file.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from manifold3d import CrossSection, Error, JoinType, Manifold, OpType
@@ -23,6 +23,8 @@ from .model import (CUT_THROUGH, INSERTS, RAISED, TAB_REACH, TAB_WIDTH, ANGLED, 
                     lid_column_radius, lid_column_positions, lid_top_z, lip_outer_offset, lip_wall, notch_v,
                     slide_engage,
                     slide_groove, surface_frame, thread_sizes, vent_openings,
+                    has_weather_lid, lid_overhang, lid_prints_upright, lid_reach,
+                    lid_top_area, skirt_groove_depth, skirt_ridge_z,
                     keyhole_openings, tab_positions, tab_sizes)
 
 
@@ -30,13 +32,14 @@ from .model import (CUT_THROUGH, INSERTS, RAISED, TAB_REACH, TAB_WIDTH, ANGLED, 
 class Parts:
     body: Manifold
     lid: Manifold | None = None   # in assembled position (sitting on the body)
+    lid_upright: bool = False     # posts stand on the lid, so it can't be printed upside down
 
     def printable(self) -> dict[str, Manifold]:
         """Parts positioned for printing: flat side down, centred on the plate."""
         out = {"body": _on_plate(self.body)}
         if self.lid is not None:
             # Print the lid upside down: its flat top on the build plate.
-            out["lid"] = _on_plate(self.lid.rotate([180.0, 0.0, 0.0]))
+            out["lid"] = _on_plate(self.lid if self.lid_upright else self.lid.rotate([180.0, 0.0, 0.0]))
         return out
 
 
@@ -247,14 +250,15 @@ def build_dividers(project: Project) -> Manifold | None:
 
 
 def guide_solid(project: Project, m) -> Manifold | None:
-    """The corner guides of a board without screw holes, standing on the floor."""
+    """The corner guides of a board without screw holes, standing on the floor or the lid."""
     from . import mounts
     shapes = mounts.guide_shapes(m)
     if not shapes:
         return None
     outline = CrossSection.batch_boolean([CrossSection([s]) for s in shapes], OpType.Add)
-    height = mounts.holder_top(project, m) - project.bottom + 0.01
-    return Manifold.extrude(outline, height).translate([0.0, 0.0, project.bottom - 0.01])
+    z0 = mounts.base_z(project, m)
+    height = mounts.holder_top(project, m) - z0 + 0.01
+    return Manifold.extrude(outline, height).translate([0.0, 0.0, z0 - 0.01])
 
 
 def _screw_posts(m) -> list[Manifold]:
@@ -280,23 +284,27 @@ def _screw_posts(m) -> list[Manifold]:
     return posts
 
 
+def _standing_posts(project: Project, m) -> list[Manifold]:
+    """A set's posts standing on the floor or on the lid; for a board without screw holes,
+    plain supports and its corner guides."""
+    from . import mounts
+    z0 = mounts.base_z(project, m)
+    if not mounts.has_guides(m):
+        return [post.translate([0.0, 0.0, z0]) for post in _screw_posts(m)]
+    r = mounts.post_radius(m)
+    support = Manifold.cylinder(m.length + 0.01, r, -1.0, _circle_segments(r, 0.5, 24, 96))
+    return [support.translate([x, y, z0 - 0.01]) for x, y in mounts.post_positions(m)] \
+        + [guide_solid(project, m)]
+
+
 def build_posts(project: Project) -> Manifold | None:
-    """Screw posts on the floor, each with a pilot hole down to the floor; for a board
-    without screw holes, plain supports and its corner guides. (Posts under the lid are
-    part of the lid: see build_lid_posts.)"""
+    """Screw posts on the floor, each with a pilot hole down to the floor. (Posts under or
+    on the lid are part of the lid: see build_lid_posts.)"""
     from . import mounts
     posts = []
     for m in project.mounts:
-        if m.length <= 0 or mounts.on_lid(m):
-            continue
-        if mounts.has_guides(m):
-            r = mounts.post_radius(m)
-            for x, y in mounts.post_positions(m):
-                support = Manifold.cylinder(m.length + 0.01, r, -1.0, _circle_segments(r, 0.5, 24, 96))
-                posts.append(support.translate([x, y, project.bottom - 0.01]))
-            posts.append(guide_solid(project, m))
-            continue
-        posts += [post.translate([0.0, 0.0, project.bottom]) for post in _screw_posts(m)]
+        if m.length > 0 and not mounts.with_lid(m):
+            posts += _standing_posts(project, m)
     if not posts:
         return None
     # Never poke out through the walls.
@@ -304,32 +312,53 @@ def build_posts(project: Project) -> Manifold | None:
 
 
 def build_lid_posts(project: Project) -> Manifold | None:
-    """Screw posts hanging from the underside of the lid (the lid is printed upside down,
-    so they print standing up). Boards without screw holes can't hang there."""
+    """The lid's screw posts: hanging from its underside (the lid is printed upside down,
+    so they print standing up; boards without screw holes can't hang there), and standing
+    on top of it."""
     from . import mounts
-    posts = []
+    under, on_top = [], []
     for m in project.mounts:
-        if m.length <= 0 or not mounts.on_lid(m) or mounts.has_guides(m):
+        if m.length <= 0:
             continue
-        posts += [post.mirror([0.0, 0.0, 1.0]).translate([0.0, 0.0, project.outer_height])
-                  for post in _screw_posts(m)]
-    if not posts:
-        return None
-    return Manifold.batch_boolean(posts, OpType.Add) ^ _prism(footprint(project), project.outer_height + 1.0, 0.0)
+        if mounts.on_top(m):
+            on_top += _standing_posts(project, m)
+        elif mounts.on_lid(m) and not mounts.has_guides(m) and not has_sliding_lid(project):
+            under += [post.mirror([0.0, 0.0, 1.0]).translate([0.0, 0.0, mounts.base_z(project, m)])
+                      for post in _screw_posts(m)]
+    posts = None
+    if under:
+        posts = Manifold.batch_boolean(under, OpType.Add) \
+            ^ _prism(footprint(project), project.outer_height + 1.0, 0.0)
+    if on_top:
+        # Nothing beside the lid: posts off its edge would be loose pieces.
+        z0 = lid_top_z(project) - 1.0
+        tops = Manifold.batch_boolean(on_top, OpType.Add) ^ _prism(_lid_top_outline(project), 1000.0, z0)
+        posts = tops if posts is None else posts + tops
+    return posts
+
+
+def _lid_top_outline(project: Project) -> CrossSection:
+    """Where posts can stand on the lid, seen from above."""
+    if has_sliding_lid(project):
+        hw, _, _ = lid_top_area(project)
+        return footprint(project, project.outer_width / 2 - hw)
+    if has_threaded_lid(project):
+        return footprint(project)
+    return _lid_outline(project)
 
 
 def fan_openings(project: Project, lid: bool) -> Manifold | None:
-    """The round air openings of the fans on the floor (lid=False) or under the lid."""
+    """The round air openings of the fans on the floor (lid=False), or under or on the lid."""
     from . import mounts
     cutters = []
     for m in project.mounts:
         d = mounts.fan_opening(m)
-        if d <= 0 or mounts.on_lid(m) != lid:
+        if d <= 0 or mounts.with_lid(m) != lid:
             continue
         r = d / 2
         if lid:
             t = project.lid.thickness
-            z0, length = project.outer_height - 1.0, t + 2.0
+            z0, length = lid_top_z(project) - t - 1.0, t + 2.0
         else:
             z0, length = -1.0, project.bottom + 2.0
         cutters.append(Manifold.cylinder(length, r, -1.0, _circle_segments(r, 0.4, 32, 128))
@@ -506,6 +535,8 @@ def _lid_cut_in_body(project: Project) -> Manifold | None:
             return None
         ring = _prism(outer, z1 - z0, z0) - _prism(inner, z1 - z0 + 2, z0 - 1)
         return ring ^ _snap_selector(project, z0 - 1, z1 + 1, 1.0)
+    if has_weather_lid(project):
+        return _skirt_grooves(project)
     if has_sliding_lid(project) and project.shape == BOX:
         # Made as if the lid slid in from the front, then turned to its side.
         g0, g1 = slide_groove(project)
@@ -519,6 +550,66 @@ def _lid_cut_in_body(project: Project) -> Manifold | None:
             [-reach_x, front, g0])
         return (groove + opening).rotate([0.0, 0.0, SIDE_ANGLES[lid.slide_from]])
     return None
+
+
+def _band_inward(project: Project, start: float, steps: list[tuple[float, float]]) -> Manifold | None:
+    """A band around the outside of the walls, from `start` mm outside them inwards. `steps`
+    are (height, how far in it reaches there), joined by straight slopes."""
+    z0, z1 = steps[0][0], steps[-1][0]
+    band = _prism(footprint(project, -start), z1 - z0, z0)
+    if band is None:
+        return None
+    cores = []
+    for (za, ia), (zb, ib) in zip(steps, steps[1:]):
+        a, b = footprint(project, ia), footprint(project, ib)
+        if a is None or b is None:
+            return None
+        # The outlines are convex, so between two heights the space left is a convex hull;
+        # each reaches a hair further, so no thin skins stay between them.
+        cores.append(Manifold.hull_points(
+            _outline_points(a, za) + _outline_points(b, zb)
+            + (_outline_points(a, za - 0.01) if (za, ia) == steps[0] else [])
+            + (_outline_points(b, zb + 0.01) if (zb, ib) == steps[-1] else [])))
+    return band - Manifold.batch_boolean(cores, OpType.Add)
+
+
+def _skirt_ridges(project: Project) -> Manifold | None:
+    """The snap ridges on the inside of a weather lid's skirt, in the middle of each side.
+    Their lower side is a gentle slope that guides the lid on."""
+    gap = project.lid.gap
+    z0, tip0, tip1, z1 = skirt_ridge_z(project)
+    flush, tip = -gap, SNAP_BUMP - gap
+    ring = _band_inward(project, gap + 0.5, [(z0, flush), (tip0, tip), (tip1, tip), (z1, flush)])
+    return None if ring is None else ring ^ _snap_selector(project, z0 - 1.0, z1 + 1.0, 0.0)
+
+
+def _skirt_grooves(project: Project) -> Manifold | None:
+    """The grooves in the outside of the walls that those ridges click into: the same
+    shape with a little room around it."""
+    depth = skirt_groove_depth(project)
+    if depth <= 0.15 + 1e-6:
+        return None                                # the ridges don't reach the walls
+    _, tip0, tip1, _ = skirt_ridge_z(project)
+    z0, z1 = tip0 - 0.2, tip1 + 0.2
+    ring = _band_inward(project, 1.0, [(z0 - 1.6 * depth, 0.0), (z0, depth), (z1, depth), (z1 + 0.6 * depth, 0.0)])
+    return None if ring is None else ring ^ _snap_selector(project, 0.0, project.outer_height, 1.0)
+
+
+def _lid_skirt(project: Project) -> Manifold | None:
+    """A weather lid's skirt, with its snap ridges, and with its lower edge bevelled on the
+    inside so it goes over the walls easily."""
+    gap, top = project.lid.gap, project.outer_height
+    z0 = top - project.lid.skirt_height
+    skirt = _prism(_lid_outline(project), project.lid.skirt_height + 0.01, z0)
+    inner = footprint(project, -gap)
+    skirt = skirt - _prism(inner, project.lid.skirt_height + 1.0, z0 - 0.99)
+    ridges = _skirt_ridges(project)
+    if ridges is not None:
+        skirt = skirt + ridges
+    bevel = 0.5
+    lead_in = Manifold.hull_points(_outline_points(footprint(project, -gap - bevel - 0.1), z0 - 0.1)
+                                   + _outline_points(inner, z0 + bevel))
+    return skirt - lead_in
 
 
 def _slide_across(project: Project) -> float:
@@ -602,7 +693,7 @@ def build_lid(project: Project) -> Manifold | None:
     if not lid_opts.enabled:
         return None
     if lid_opts.style == THREADED:
-        return _cut_lid_holes(project, _threaded_lid(project)) if has_threaded_lid(project) else None
+        return _finish_lid(project, _threaded_lid(project)) if has_threaded_lid(project) else None
     if has_sliding_lid(project):
         if project.shape != BOX:
             return None
@@ -610,7 +701,7 @@ def build_lid(project: Project) -> Manifold | None:
         side = lid_opts.slide_from
         outline = _slide_outline(project, slide_engage(project), -side_span(project, side)[1])
         panel = _prism(outline.rotate(SIDE_ANGLES[side]), lid_opts.thickness, g0 + lid_opts.gap)
-        return _cut_lid_holes(project, panel)
+        return _finish_lid(project, panel)
     h = project.outer_height
     lid = _prism(_lid_outline(project), lid_opts.thickness, h)
     if has_screw_lid(project):
@@ -637,15 +728,20 @@ def build_lid(project: Project) -> Manifold | None:
         if outer is not None and inner is not None:
             ridge = _prism(outer, SNAP_RIDGE, z0) - _prism(inner, SNAP_RIDGE + 2, z0 - 1)
             lid = lid + (ridge ^ _snap_selector(project, z0 - 1, z0 + SNAP_RIDGE + 1, 0.0))
-    notches = [c for c in (_notch_lid_cutter(project, h) for h in project.holes
-                           if h.kind == NOTCH and h.surface in project.surfaces()) if c is not None]
+    if has_weather_lid(project):
+        lid = lid + _lid_skirt(project)
+    cable_notches = [h for h in project.holes if h.kind == NOTCH and h.surface in project.surfaces()]
+    notches = [_notch_lid_cutter(project, h) for h in cable_notches]
+    if has_weather_lid(project):
+        notches += [_notch_skirt_cutter(project, h) for h in cable_notches]
+    notches = [c for c in notches if c is not None]
     if notches:
         lid = lid - Manifold.batch_boolean(notches, OpType.Add)
     return _finish_lid(project, lid)
 
 
 def _finish_lid(project: Project, lid: Manifold) -> Manifold:
-    """A lid that lifts off: its posts underneath, fan openings, holes and text."""
+    """The rest of the lid: its posts, fan openings, holes and text."""
     posts = build_lid_posts(project)
     if posts is not None:
         lid = lid + posts
@@ -656,8 +752,9 @@ def _finish_lid(project: Project, lid: Manifold) -> Manifold:
 
 
 def _lid_outline(project: Project) -> CrossSection:
-    """The lid seen from above: the box's outline, plus the opening tab if asked for."""
-    outline = footprint(project)
+    """The lid seen from above: the box's outline (a weather lid is wider), plus the opening
+    tab if asked for."""
+    outline = footprint(project, -lid_overhang(project))
     if not has_lid_tab(project):
         return outline
     side = project.lid.opening_side
@@ -771,7 +868,8 @@ def _apply_labels(project: Project, solid: Manifold, lid: bool) -> Manifold:
 
 
 def build_parts(project: Project) -> Parts:
-    return Parts(body=build_body(project), lid=build_lid(project))
+    return Parts(body=build_body(project), lid=build_lid(project),
+                 lid_upright=lid_prints_upright(project))
 
 
 def _notch_shape(project: Project, hole: Hole) -> Hole:
@@ -782,8 +880,8 @@ def _notch_shape(project: Project, hole: Hole) -> Hole:
 
 
 def _notch_lid_cutter(project: Project, hole: Hole) -> Manifold | None:
-    """What a cable notch takes out of a push-on or snap-on lid's lip, so the cable
-    fits under the lid: the same notch, reaching in past the lip."""
+    """What a cable notch takes out of the lid's lip, so the cable fits under the lid: the
+    same notch, reaching in past the lip."""
     shape = _notch_shape(project, hole)
     outline = _opening_outline(shape)
     if outline is None:
@@ -804,7 +902,42 @@ def _notch_lid_cutter(project: Project, hole: Hole) -> Manifold | None:
     big = project.outer_width + project.outer_depth + 20.0
     below = Manifold.cube([big, big, project.outer_height + 0.02 + 1.0]).translate(
         [-big / 2, -big / 2, -1.0])
-    return cutter ^ below
+    cutter = cutter ^ below
+    if has_weather_lid(project):                # not the skirt: see _notch_skirt_cutter
+        cutter = cutter ^ _prism(footprint(project), project.outer_height + 2.0, -1.0)
+    return cutter
+
+
+def notch_skirt_top(project: Project, hole: Hole) -> float | None:
+    """How far up (z) a cable notch opens a weather lid's skirt: just over the cable, which
+    lies at the bottom of the notch. None when the cable comes out below the skirt."""
+    top = project.outer_height - hole.height + hole.width + 0.5
+    return top if top > project.outer_height - project.lid.skirt_height else None
+
+
+def _notch_skirt_cutter(project: Project, hole: Hole) -> Manifold | None:
+    """What a cable notch takes out of a weather lid's skirt: a slot from its lower edge up
+    to just over the cable, round at the top. Above it the skirt still covers the notch."""
+    top = notch_skirt_top(project, hole)
+    if top is None:
+        return None
+    top = min(top, project.outer_height - 0.5)
+    low = project.outer_height - project.lid.skirt_height - 1.0 - hole.width
+    slot = Hole(surface=hole.surface, kind=RECT, width=hole.width, height=top - low, u=hole.u,
+                v=(top + low) / 2 - project.outer_height / 2, rounding=hole.width / 2)
+    outline = _opening_outline(slot)
+    if outline is None:
+        return None
+    # From inside the wall to past the skirt (on a round one the slot's sides are further in).
+    reach = lid_overhang(project) + 1.0
+    radius = project.outer_diameter / 2
+    half = hole.width / 2
+    inward = 0.5 if hole.surface != SIDE else \
+        0.5 + radius - math.sqrt(max(radius ** 2 - half ** 2, 0.0))
+    # Z points into the box; its zero is the inside of the wall (see _on_wall_inside).
+    cutter = Manifold.extrude(outline, reach + inward).translate([0.0, 0.0, -project.wall - reach])
+    cutter = _on_wall_inside(project, slot, cutter)
+    return cutter - _prism(footprint(project), project.outer_height + 2.0, -1.0)
 
 
 def _divider_notch_cutter(project: Project, hole: Hole) -> Manifold | None:
@@ -912,7 +1045,7 @@ def fit_test_lid_band(project: Project) -> tuple[float, float] | None:
     """Heights (from, to) of the top of the box that the lid needs to fit."""
     if _lid_style(project) is None:
         return None
-    h, lid = project.outer_height, project.lid
+    h = project.outer_height
     if has_threaded_lid(project):
         z0 = thread_sizes(project).shoulder - FIT_MARGIN
     elif has_sliding_lid(project):
@@ -922,7 +1055,7 @@ def fit_test_lid_band(project: Project) -> tuple[float, float] | None:
     elif has_magnet_lid(project):
         z0 = h - max(magnet_pocket(project)[1], 3.0) - FIT_MARGIN
     else:
-        z0 = h - lid.lip_height - FIT_MARGIN - 1.0
+        z0 = h - lid_reach(project) - FIT_MARGIN - 1.0
     return max(0.0, z0), h
 
 
@@ -948,7 +1081,7 @@ def fit_test_openings_band(project: Project) -> tuple[float, float] | None:
             reach = hole.half_extents[1] + (FRAME_RIM if has_frame(project, hole) else 0.0)
             zs += [z - reach, z + reach]
     tops = [mounts.holder_top(project, m) for m in project.mounts
-            if m.length > 0 and not mounts.on_lid(m)]
+            if m.length > 0 and not mounts.with_lid(m)]
     if not zs and not tops:
         return None
     z0 = 0.0 if tops else max(project.bottom, min(zs) - FIT_MARGIN)
@@ -978,7 +1111,7 @@ def _floor_middle(project: Project) -> Manifold:
         return Manifold()
     keep = []
     for m in project.mounts:
-        if m.length <= 0 or mounts.on_lid(m):
+        if m.length <= 0 or mounts.with_lid(m):
             continue
         r = mounts.post_radius(m)
         for x, y in mounts.post_positions(m):
@@ -990,6 +1123,9 @@ def _floor_middle(project: Project) -> Manifold:
             keep += _bar_to_wall(project, x, y, 2.0)
         for shape in mounts.guide_shapes(m):
             keep.append(CrossSection([shape]).offset(2.0, JoinType.Miter))
+        # Under a fan it stays whole: a bar could end in the opening the fan blows through.
+        if mounts.is_fan(m):
+            keep.append(CrossSection([mounts.board_corners(m)]))
     for x, y in lid_column_positions(project):
         r = lid_column_radius(project) + 1.0
         keep.append(CrossSection.circle(r, _circle_segments(r, 0.5, 16, 64)).translate([x, y]))
@@ -1006,8 +1142,6 @@ def _floor_middle(project: Project) -> Manifold:
 def _bar_to_wall(project: Project, x: float, y: float, r: float) -> list[CrossSection]:
     """A strip of floor 2r wide from (x, y) to the nearest wall."""
     if project.shape == CYLINDER:
-        if not (x or y):
-            return []
         reach = project.outer_diameter / 2
         return [CrossSection.square([reach, 2 * r]).translate([0.0, -r])
                 .rotate(math.degrees(math.atan2(y, x))).translate([x, y])]
@@ -1065,6 +1199,11 @@ def fit_test_parts(project: Project, lid: bool = True, openings: bool = True,
         if lid_band:
             out["box-top"] = _band(parts.body, *lid_band, project)
     if lid_band:
-        ring = _lid_ring(project, parts.lid)
+        from . import mounts
+        whole = parts.lid
+        in_box = [m for m in project.mounts if not mounts.with_lid(m)]
+        if len(in_box) < len(project.mounts):   # without its posts, which it doesn't fit the box with
+            whole = build_lid(replace(project, mounts=in_box))
+        ring = _lid_ring(project, whole)
         out["lid"] = _on_plate(ring.rotate([180.0, 0.0, 0.0]))
     return out

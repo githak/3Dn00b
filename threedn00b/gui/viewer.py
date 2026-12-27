@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QLabel
 
 from .. import geometry, measure, mounts
 from . import theme
-from ..model import (BOTTOM, LID, RECT, SIDE, VENT, Hole, Project, hole_center_3d,
+from ..model import (BOTTOM, LID, RECT, SIDE, VENT, Hole, Project, hole_center_3d, lid_reach,
                      corner_rounding, hole_surfaces, is_divider_surface, surface_frame, vent_openings)
 
 # Soft two-sided lighting: a light near the camera plus a fill light and ambient,
@@ -185,7 +185,7 @@ class Viewer(gl.GLViewWidget):
         self._solids.clear()
         if parts is None:
             return
-        self._lid_offset = project.lid.lip_height + LID_LIFT
+        self._lid_offset = max(project.lid.lip_height, lid_reach(project)) + LID_LIFT
         self._add_mesh(parts.body, BODY_COLOR, 0.0, "body")
         self._solids["body"] = parts.body
         if parts.lid is not None and self.show_lid:
@@ -327,8 +327,7 @@ class Viewer(gl.GLViewWidget):
             self.removeItem(item)
         self._mount_items.clear()
         for m in project.mounts:
-            lid = mounts.on_lid(m)
-            if lid and "lid" not in self._solids:
+            if mounts.with_lid(m) and "lid" not in self._solids:
                 continue                       # shown with the lid; the lid is hidden
             if m.id == selected_id:
                 color, width = SELECTED_COLOR, 3.5
@@ -337,7 +336,9 @@ class Viewer(gl.GLViewWidget):
             else:
                 color, width = BOARD_COLOR, 2
             # Where the board is screwed on: on the posts' tops, or under their ends.
-            z = mounts.post_end(project, m) + (self._lid_offset - 0.05 if lid else 0.05)
+            z = mounts.post_end(project, m) + (-0.05 if mounts.on_lid(m) else 0.05)
+            if mounts.with_lid(m):
+                z += self._lid_offset
             lines = []
             corners = mounts.board_corners(m)
             if corners:
@@ -363,7 +364,7 @@ class Viewer(gl.GLViewWidget):
     def set_view(self, project: Project, name: str):
         """Look at the whole object from one of the VIEWS."""
         size = max(project.outer_width, project.outer_depth, project.closed_height)
-        center_z = (project.closed_height + (LID_LIFT + project.lid.lip_height
+        center_z = (project.closed_height + (LID_LIFT + max(project.lid.lip_height, lid_reach(project))
                                              if project.lid.enabled else 0)) / 2
         elevation, azimuth = VIEWS[name]
         self.setCameraPosition(pos=Vector(0, 0, center_z), distance=size * 2.6,

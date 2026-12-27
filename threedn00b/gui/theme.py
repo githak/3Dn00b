@@ -186,7 +186,7 @@ def _asset_files() -> dict[str, Path]:
 STYLE = Template("""
 * { outline: 0; }
 QDialogButtonBox { dialogbuttonbox-buttons-have-icons: 0; }
-QDialogButtonBox QPushButton { min-width: 76px; }
+QDialogButtonBox QPushButton { padding: 7px 20px; }
 QWidget { color: $TEXT; font-size: 10pt; }
 QMainWindow, QWidget#central, QDialog, QMessageBox { background: $BG0; }
 QToolTip { background: $BG3; color: $TEXT; border: 1px solid $BORDER_STRONG; padding: 6px 8px;
