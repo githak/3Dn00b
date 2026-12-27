@@ -15,7 +15,9 @@ dependencies = [
     "pyqtgraph>=0.13.7",
     "PyOpenGL>=3.1.7",
     "numpy>=1.24",
-    "manifold3d>=3.0",
+    # 4.0 changed how shapes are combined: it leaves slivers and tiny triangles that
+    # 3.x does not, so stay on 3.x until the geometry is tuned and tested for it.
+    "manifold3d>=3.0,<4",
 ]
 
 [project.optional-dependencies]
