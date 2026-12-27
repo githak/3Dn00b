@@ -66,7 +66,7 @@ def portable_python(work: Path, machine: str) -> Path:
     """A relocatable CPython from python-build-standalone, as uv downloads it."""
     tools = work / "uv"
     run(sys.executable, "-m", "pip", "install", "--quiet", "--disable-pip-version-check",
-        "--target", tools, "uv")
+        "--no-warn-conflicts", "--target", tools, "uv")
     install = work / "python-install"
     env = dict(os.environ, UV_PYTHON_INSTALL_DIR=str(install))
     run(tools / "bin/uv", "python", "install", f"cpython-{PYTHON}-linux-{machine}-gnu", env=env)

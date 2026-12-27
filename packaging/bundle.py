@@ -88,9 +88,11 @@ def install_libraries(vendor: Path, target: Target, pythons: tuple[str, ...] | N
     """pip-install the dependencies separately for every supported Python version."""
     platforms = [arg for p in target.platforms for arg in ("--platform", p)]
     for py in pythons or target.pythons:
+        # The libraries go in their own folder, so what else is installed on this computer
+        # doesn't matter; pip would show conflicts with it as errors.
         run(sys.executable, "-m", "pip", "install", "--quiet", "--no-compile",
-            "--disable-pip-version-check", "--only-binary=:all:", "--implementation", "cp",
-            "--python-version", py, *platforms, "--target", vendor / f"py{py}", *requirements())
+            "--disable-pip-version-check", "--no-warn-conflicts", "--only-binary=:all:",
+            "--implementation", "cp", "--python-version", py, *platforms, "--target", vendor / f"py{py}", *requirements())
 
 
 def prepare_libraries(vendor: Path, target: Target, pythons: tuple[str, ...] | None = None) -> None:
