@@ -79,7 +79,7 @@ def footprint(project: Project, inset: float = 0.0) -> CrossSection | None:
         core = CrossSection.square([max(core_w, 1e-3), max(core_d, 1e-3)], center=True)
     else:
         core = CrossSection.square([core_w, core_d], center=True)
-    return core.offset(rad, JoinType.Round, circular_segments=_circle_segments(rad, 0.5, 16, 128))
+    return core.offset(rad, JoinType.Round, 2.0, _circle_segments(rad, 0.5, 16, 128))
 
 
 def _cavity(project: Project) -> Manifold | None:
@@ -134,8 +134,8 @@ def _rounded_dividers(project: Project) -> Manifold | None:
     seg = _circle_segments(f, 0.5, 16, 128)
     # Rounding every inside corner of a compartment is the same as rounding the
     # joints in the plan view: shrink, then grow back with round corners.
-    rooms = (base - dividers).offset(-f, JoinType.Round, circular_segments=seg) \
-        .offset(f, JoinType.Round, circular_segments=seg)
+    rooms = (base - dividers).offset(-f, JoinType.Round, 2.0, seg) \
+        .offset(f, JoinType.Round, 2.0, seg)
     upright = _prism(base - rooms, top - z0 - f, z0 + f)
     steps = 1 if project.inside_corners == ANGLED else max(6, min(16, math.ceil(f * 3)))
     hulls = []
@@ -144,7 +144,7 @@ def _rounded_dividers(project: Project) -> Manifold | None:
         for i in range(steps + 1):
             height = f * i / steps
             inset = floor_inset(project, height)
-            outline = room.offset(-inset, JoinType.Round, circular_segments=seg) if inset > 0 else room
+            outline = room.offset(-inset, JoinType.Round, 2.0, seg) if inset > 0 else room
             points += _outline_points(outline, z0 + height)
         hulls.append(Manifold.hull_points(points))
     low = _prism(base, f, z0) - Manifold.batch_boolean(hulls, OpType.Add)
@@ -386,8 +386,8 @@ def frame_solid(project: Project, hole: Hole) -> Manifold | None:
         return None
     t = frame_thickness(project)
     seg = _circle_segments(FRAME_RIM + t, 0.5, 16, 64)
-    base = outline.offset(FRAME_RIM + t, JoinType.Round, circular_segments=seg)
-    face = outline.offset(FRAME_RIM, JoinType.Round, circular_segments=seg)
+    base = outline.offset(FRAME_RIM + t, JoinType.Round, 2.0, seg)
+    face = outline.offset(FRAME_RIM, JoinType.Round, 2.0, seg)
     frame = Manifold.hull_points(_outline_points(base, -0.01) + _outline_points(face, t))
     return _on_wall_inside(project, hole, frame)
 
@@ -422,7 +422,7 @@ def _opening_outline(hole: Hole) -> CrossSection | None:
     if r < 0.05:
         return CrossSection.square([2 * hu, 2 * hv], center=True)
     core = CrossSection.square([max(2 * (hu - r), 1e-3), max(2 * (hv - r), 1e-3)], center=True)
-    return core.offset(r, JoinType.Round, circular_segments=_circle_segments(r, 0.4, 8, 64))
+    return core.offset(r, JoinType.Round, 2.0, _circle_segments(r, 0.4, 8, 64))
 
 
 def _magnet_pockets(project: Project, z: float, upward: bool) -> Manifold:
@@ -665,12 +665,12 @@ def _lid_outline(project: Project) -> CrossSection:
     width = min(TAB_WIDTH, 0.5 * length)
     r = min(2.5, width / 2)
     tab = CrossSection.square([width - 2 * r, TAB_REACH + 2.0 - 2 * r], center=True) \
-        .offset(r, JoinType.Round, circular_segments=16) \
+        .offset(r, JoinType.Round, 2.0, 16) \
         .translate([0.0, -front - TAB_REACH / 2 + 1.0]).rotate(SIDE_ANGLES[side])
     # Round the corners where the tab meets the lid, so they don't crack.
     seg = _circle_segments(2.0, 0.4, 8, 32)
-    return (outline + tab).offset(2.0, JoinType.Round, circular_segments=seg) \
-        .offset(-2.0, JoinType.Round, circular_segments=seg)
+    return (outline + tab).offset(2.0, JoinType.Round, 2.0, seg) \
+        .offset(-2.0, JoinType.Round, 2.0, seg)
 
 
 def _finger_notch(project: Project) -> Manifold | None:
@@ -683,7 +683,7 @@ def _finger_notch(project: Project) -> Manifold | None:
     h, wall = project.outer_height, project.wall
     r = min(depth, width / 2)
     shape = CrossSection.square([width - 2 * r, 2 * depth + 2.0 - 2 * r], center=True) \
-        .offset(r, JoinType.Round, circular_segments=_circle_segments(r, 0.4, 16, 48)) \
+        .offset(r, JoinType.Round, 2.0, _circle_segments(r, 0.4, 16, 48)) \
         .translate([0.0, h + 1.0])                      # bottom at h - depth
     side = project.lid.opening_side
     _, front = side_span(project, side)

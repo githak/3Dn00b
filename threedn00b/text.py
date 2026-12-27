@@ -12,7 +12,7 @@ import struct
 from functools import lru_cache
 from pathlib import Path
 
-from manifold3d import CrossSection, FillRule, OpType
+from manifold3d import CrossSection, OpType
 
 FONT_PATH = Path(__file__).parent / "fonts" / "DejaVuSans-Bold-subset.ttf"
 CURVE_STEP = 0.35      # mm: curves are made of straight pieces about this long
@@ -271,7 +271,10 @@ def outline(text: str, size: float) -> CrossSection | None:
         x += f.advance(glyph)
     if not polygons:
         return None
-    shape = CrossSection(polygons, FillRule.NonZero)
+    # The font's rule: inside is wherever the outlines go round at all, either way round.
+    # manifold3d fills where they go round the positive way (version 4 has no other rule),
+    # so fill the outlines and the same outlines reversed, and put the two together.
+    shape = CrossSection(polygons) + CrossSection([points[::-1] for points in polygons])
     if shape.is_empty():
         return None
     return shape.translate([-x * scale / 2, -size / 2])

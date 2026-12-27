@@ -430,6 +430,13 @@ Defaults I chose myself, which are easy to change:
     walls (the rounded joints and the lid's lip), keeps up with the divider's height, is
     an error if its divider is gone (fewer compartments) and a warning, with a fix, where
     another divider crosses and would still block the cable. Project format 19.
+- manifold3d 4.0 (December 2026) broke the tests on GitHub: it dropped FillRule and renamed
+  circular_segments to quality. Text outlines are now filled both ways round with the
+  positive rule (the same as the font's non-zero rule), and offsets pass the segment count
+  by position, which works in 3.x and 4.0 alike. 4.0 also leaves zero-volume slivers (a
+  loose-fit threaded jar came out as two pieces) and smaller degenerate triangles, so
+  pyproject.toml keeps manifold3d below 4 (the packages already bundled 3.x) until the
+  geometry is tuned and tested for it.
 - 0.32.1: the About box says "Vibe-coded by Hakon Sporck" with a link to the project page
   (github.com/githak/3Dn00b). Before the repository went public, the workflows were made
   read-only except the job that publishes a release.
